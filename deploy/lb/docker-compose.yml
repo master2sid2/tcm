@@ -1,0 +1,34 @@
+# Central load balancer: Traefik (edge) + TCM (configuration source).
+services:
+  traefik:
+    image: traefik:v3
+    restart: unless-stopped
+    command: ["--configfile=/etc/traefik/traefik.yml"]
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./traefik.yml:/etc/traefik/traefik.yml:ro
+      - ./acme:/acme
+    depends_on: [tcm]
+
+  tcm:
+    image: tcm:latest # build with `make image` or `docker build -t tcm:latest .`
+    restart: unless-stopped
+    environment:
+      TCM_PROVIDER_TOKEN: ${TCM_PROVIDER_TOKEN:?set a long random token in .env}
+      TCM_TRAEFIK_STATIC_CONFIG: /lb/traefik.yml
+      TCM_BASE_URL: https://tcm.example.com
+      TCM_SECURE_COOKIES: "true"
+      TCM_LOG_APP_OUTPUT: combined
+      TCM_LOG_ACCESS_OUTPUT: file
+    volumes:
+      - tcm-data:/data
+      - ./traefik.yml:/lb/traefik.yml:ro
+    # The UI is published through Traefik itself (see the manual route hint in README),
+    # or expose it on a private interface only:
+    ports:
+      - "127.0.0.1:8080:8080"
+
+volumes:
+  tcm-data:

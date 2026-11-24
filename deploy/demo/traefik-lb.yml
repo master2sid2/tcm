@@ -1,0 +1,16 @@
+# Static configuration of the demo LB Traefik.
+entryPoints:
+  web:
+    address: ":80"
+  websecure:
+    address: ":443"
+api:
+  insecure: true
+log:
+  level: INFO
+providers:
+  http:
+    endpoint: "http://tcm:8080/provider/config"
+    pollInterval: "3s"
+    headers:
+      X-TCM-Token: "demo-provider-token"

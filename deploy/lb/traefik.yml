@@ -1,0 +1,27 @@
+# Static configuration of the central (LB) Traefik.
+entryPoints:
+  web:
+    address: ":80"
+  websecure:
+    address: ":443"
+
+# Resolvers can only be declared here; TCM detects their names from this file.
+certificatesResolvers:
+  letsencrypt:
+    acme:
+      email: admin@example.com
+      storage: /acme/letsencrypt.json
+      httpChallenge:
+        entryPoint: web
+
+providers:
+  http:
+    endpoint: "http://tcm:8080/provider/config"
+    pollInterval: "5s"
+    headers:
+      # Must match TCM_PROVIDER_TOKEN (or the token shown on the TCM settings page).
+      X-TCM-Token: "change-me"
+
+log:
+  level: INFO
+accessLog: {}

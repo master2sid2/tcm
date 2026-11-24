@@ -1,0 +1,30 @@
+# Example app server: its own Traefik with the Docker provider and an exposed API for TCM.
+services:
+  traefik:
+    image: traefik:v3
+    restart: unless-stopped
+    command:
+      - --entrypoints.web.address=:80
+      - --entrypoints.websecure.address=:443
+      - --providers.docker.exposedbydefault=false
+      # The API must be reachable by TCM. Restrict port 8080 to the LB host with a firewall,
+      # or publish api@internal through a router with basicAuth and use the "basic" auth type in TCM.
+      - --api.insecure=true
+    ports:
+      - "80:80"
+      - "443:443"
+      - "8080:8080"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+
+  whoami:
+    image: traefik/whoami
+    labels:
+      traefik.enable: "true"
+      traefik.http.routers.whoami.rule: Host(`whoami.example.com`)
+      traefik.http.routers.whoami.entrypoints: websecure
+      traefik.http.routers.whoami.tls: "true"
+      # TCM maps this resolver to the LB (same name, explicit mapping or default resolver).
+      traefik.http.routers.whoami.tls.certresolver: letsencrypt
+      traefik.http.routers.whoami.middlewares: whoami-headers
+      traefik.http.middlewares.whoami-headers.headers.customresponseheaders.X-Served-By: app-01
