@@ -24,7 +24,7 @@ import (
 	"sync"
 	"time"
 
-	"tcm/internal/store"
+	"github.com/master2sid2/tcm/internal/store"
 )
 
 const (

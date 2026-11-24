@@ -1,4 +1,4 @@
-module tcm
+module github.com/master2sid2/tcm
 
 go 1.26.1
 

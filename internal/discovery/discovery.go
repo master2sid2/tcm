@@ -14,8 +14,8 @@ import (
 	"sync"
 	"time"
 
-	"tcm/internal/store"
-	"tcm/internal/traefik"
+	"github.com/master2sid2/tcm/internal/store"
+	"github.com/master2sid2/tcm/internal/traefik"
 )
 
 // Poller syncs every enabled server on its own schedule.

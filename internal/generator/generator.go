@@ -13,8 +13,8 @@ import (
 	"strconv"
 	"strings"
 
-	"tcm/internal/certs"
-	"tcm/internal/store"
+	"github.com/master2sid2/tcm/internal/certs"
+	"github.com/master2sid2/tcm/internal/store"
 )
 
 // CertSource issues certificates from the built-in CA.

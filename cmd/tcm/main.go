@@ -14,14 +14,14 @@ import (
 	"syscall"
 	"time"
 
-	"tcm/internal/api"
-	"tcm/internal/auth"
-	"tcm/internal/certs"
-	"tcm/internal/config"
-	"tcm/internal/discovery"
-	"tcm/internal/logging"
-	"tcm/internal/store"
-	"tcm/web"
+	"github.com/master2sid2/tcm/internal/api"
+	"github.com/master2sid2/tcm/internal/auth"
+	"github.com/master2sid2/tcm/internal/certs"
+	"github.com/master2sid2/tcm/internal/config"
+	"github.com/master2sid2/tcm/internal/discovery"
+	"github.com/master2sid2/tcm/internal/logging"
+	"github.com/master2sid2/tcm/internal/store"
+	"github.com/master2sid2/tcm/web"
 )
 
 // version is set at build time with -ldflags "-X main.version=..."; without it the VCS
@@ -34,6 +34,12 @@ func init() {
 	}
 	info, ok := debug.ReadBuildInfo()
 	if !ok {
+		return
+	}
+	// "go install github.com/master2sid2/tcm/cmd/tcm@v1.2.3" records the module
+	// version instead of VCS data.
+	if v := info.Main.Version; v != "" && v != "(devel)" {
+		version = v
 		return
 	}
 	var rev string

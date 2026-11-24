@@ -1,5 +1,10 @@
 # TCM — Traefik Config Manager
 
+[![CI](https://github.com/master2sid2/tcm/actions/workflows/ci.yml/badge.svg)](https://github.com/master2sid2/tcm/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/master2sid2/tcm)](https://github.com/master2sid2/tcm/releases)
+[![Go](https://img.shields.io/github/go-mod/go-version/master2sid2/tcm)](go.mod)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+
 TCM is a single Go binary with an embedded web UI. It sits next to a **central Traefik (LB)**
 and feeds it the routes discovered by the **Traefik instances on your app servers**.
 
@@ -16,6 +21,25 @@ Internet ──▶│ Traefik (edge, TLS, ACME, CA)    │──HTTP/S──▶ 
 2. Each router (minus Traefik internals and your exclusions) becomes a **route** with overridable settings.
 3. TCM serves a dynamic configuration at `/provider/config`; the LB Traefik pulls it with the HTTP provider.
    The LB routes by the same rule and forwards to the app Traefik, which routes to the container as usual.
+
+![TCM: sign in, overview, routes, a route, app servers, middlewares, the generated config, settings](docs/screenshots/demo.gif)
+
+*Recorded with made-up data: a demo stack of two app Traefik instances with `whoami` containers on `*.demo.test`.*
+
+<table>
+  <tr>
+    <td><a href="docs/screenshots/overview.png"><img src="docs/screenshots/overview.png" alt="Overview"></a></td>
+    <td><a href="docs/screenshots/routes.png"><img src="docs/screenshots/routes.png" alt="Routes"></a></td>
+  </tr>
+  <tr>
+    <td><a href="docs/screenshots/route.png"><img src="docs/screenshots/route.png" alt="Route"></a></td>
+    <td><a href="docs/screenshots/servers.png"><img src="docs/screenshots/servers.png" alt="App servers"></a></td>
+  </tr>
+  <tr>
+    <td><a href="docs/screenshots/config.png"><img src="docs/screenshots/config.png" alt="Generated config"></a></td>
+    <td><a href="docs/screenshots/settings.png"><img src="docs/screenshots/settings.png" alt="Settings"></a></td>
+  </tr>
+</table>
 
 ## Features
 
@@ -58,6 +82,16 @@ Internet ──▶│ Traefik (edge, TLS, ACME, CA)    │──HTTP/S──▶ 
   - Format is `text` or `json`.
   - `SIGHUP` reopens log files for logrotate.
 - **UI**: plain ES modules (Preact + htm, vendored), embedded with `go:embed`, no build step. i18n via JSON dictionaries.
+
+## Download
+
+Binaries for Linux and macOS (amd64, arm64) are on the
+[releases page](https://github.com/master2sid2/tcm/releases), with `SHA256SUMS`.
+Or install with Go 1.26+:
+
+```sh
+go install github.com/master2sid2/tcm/cmd/tcm@latest
+```
 
 ## Quick start
 
@@ -190,3 +224,10 @@ Layout:
 - `internal/certs`: CA.
 - `internal/api`: HTTP/JSON API, auth and provider endpoint.
 - `web/static`: UI.
+
+## License
+
+[MIT](LICENSE). The embedded UI bundles [Preact](https://preactjs.com) (MIT,
+[license](web/static/vendor/LICENSE-preact.txt)) and [htm](https://github.com/developit/htm) (Apache-2.0,
+[license](web/static/vendor/LICENSE-htm.txt)), and the fonts Chakra Petch, IBM Plex Sans and JetBrains Mono
+(SIL Open Font License 1.1).

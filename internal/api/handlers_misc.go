@@ -11,11 +11,11 @@ import (
 
 	"gopkg.in/yaml.v3"
 
-	"tcm/internal/auth"
-	"tcm/internal/certs"
-	"tcm/internal/generator"
-	"tcm/internal/staticcfg"
-	"tcm/internal/store"
+	"github.com/master2sid2/tcm/internal/auth"
+	"github.com/master2sid2/tcm/internal/certs"
+	"github.com/master2sid2/tcm/internal/generator"
+	"github.com/master2sid2/tcm/internal/staticcfg"
+	"github.com/master2sid2/tcm/internal/store"
 )
 
 const keyProviderToken = "provider_token"

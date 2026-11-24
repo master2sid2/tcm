@@ -222,7 +222,7 @@ func (c *Client) get(ctx context.Context, pathAndQuery string) ([]byte, string, 
 		return nil, "", err
 	}
 	req.Header.Set("Accept", "application/json")
-	req.Header.Set("User-Agent", "tcm/1")
+	req.Header.Set("User-Agent", "github.com/master2sid2/tcm/1")
 	switch c.auth.Type {
 	case "basic":
 		req.SetBasicAuth(c.auth.Username, c.auth.Password)

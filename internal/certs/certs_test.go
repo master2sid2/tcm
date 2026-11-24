@@ -3,11 +3,12 @@ package certs
 import (
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"path/filepath"
 	"testing"
 	"time"
 
-	"tcm/internal/store"
+	"github.com/master2sid2/tcm/internal/store"
 )
 
 func TestIssueFromGeneratedCA(t *testing.T) {
@@ -18,7 +19,7 @@ func TestIssueFromGeneratedCA(t *testing.T) {
 	defer st.Close()
 	m := NewManager(st)
 
-	if _, _, err := m.CertFor(t.Context(), []string{"a.lan"}); err != ErrNoCA {
+	if _, _, err := m.CertFor(t.Context(), []string{"a.lan"}); !errors.Is(err, ErrNoCA) {
 		t.Fatalf("expected ErrNoCA, got %v", err)
 	}
 	if err := m.Generate(t.Context(), "Test CA", 24*time.Hour*365); err != nil {

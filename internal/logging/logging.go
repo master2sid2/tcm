@@ -13,7 +13,7 @@ import (
 	"strings"
 	"sync"
 
-	"tcm/internal/config"
+	"github.com/master2sid2/tcm/internal/config"
 )
 
 // reopenableFile is an io.Writer over a file that can be reopened in place.

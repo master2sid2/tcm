@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"tcm/internal/store"
+	"github.com/master2sid2/tcm/internal/store"
 )
 
 type fakeCerts struct{ calls int }

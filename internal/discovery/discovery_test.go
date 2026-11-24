@@ -4,8 +4,8 @@ import (
 	"testing"
 	"time"
 
-	"tcm/internal/store"
-	"tcm/internal/traefik"
+	"github.com/master2sid2/tcm/internal/store"
+	"github.com/master2sid2/tcm/internal/traefik"
 )
 
 func TestConvertFilters(t *testing.T) {

@@ -10,9 +10,9 @@ import (
 	"strings"
 	"time"
 
-	"tcm/internal/discovery"
-	"tcm/internal/generator"
-	"tcm/internal/store"
+	"github.com/master2sid2/tcm/internal/discovery"
+	"github.com/master2sid2/tcm/internal/generator"
+	"github.com/master2sid2/tcm/internal/store"
 )
 
 // --- servers -----------------------------------------------------------------------------

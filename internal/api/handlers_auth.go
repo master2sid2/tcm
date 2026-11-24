@@ -7,8 +7,8 @@ import (
 	"strings"
 	"time"
 
-	"tcm/internal/auth"
-	"tcm/internal/store"
+	"github.com/master2sid2/tcm/internal/auth"
+	"github.com/master2sid2/tcm/internal/store"
 )
 
 var usernameRe = regexp.MustCompile(`^[A-Za-z0-9._@-]{2,64}$`)
