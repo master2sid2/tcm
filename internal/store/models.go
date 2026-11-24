@@ -75,16 +75,18 @@ type Server struct {
 	Exclude        []string `json:"exclude"`
 	Enabled        bool     `json:"enabled"`
 	// PollInterval in seconds; 0 uses the global interval.
-	PollInterval   int          `json:"pollInterval"`
-	Notes          string       `json:"notes"`
-	CreatedAt      time.Time    `json:"createdAt"`
-	UpdatedAt      time.Time    `json:"updatedAt"`
-	LastSyncAt     *time.Time   `json:"lastSyncAt"`
-	LastOKAt       *time.Time   `json:"lastOkAt"`
-	LastError      string       `json:"lastError"`
-	LastDurationMs int          `json:"lastDurationMs"`
-	TraefikVersion string       `json:"traefikVersion"`
-	EntryPoints    []EntryPoint `json:"entryPoints"`
+	PollInterval   int        `json:"pollInterval"`
+	Notes          string     `json:"notes"`
+	CreatedAt      time.Time  `json:"createdAt"`
+	UpdatedAt      time.Time  `json:"updatedAt"`
+	LastSyncAt     *time.Time `json:"lastSyncAt"`
+	LastOKAt       *time.Time `json:"lastOkAt"`
+	LastError      string     `json:"lastError"`
+	LastDurationMs int        `json:"lastDurationMs"`
+	TraefikVersion string     `json:"traefikVersion"`
+	// InstanceID fingerprints the Traefik process (version + start time) to detect duplicates.
+	InstanceID  string       `json:"instanceId"`
+	EntryPoints []EntryPoint `json:"entryPoints"`
 }
 
 // Route sources.

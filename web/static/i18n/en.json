@@ -68,7 +68,8 @@
     "route_active": "Discovered routes can only be deleted after they disappear from the app server. Disable it instead.",
     "sync_failed": "Synchronisation failed.",
     "token_fixed": "The provider token is set by configuration (TCM_PROVIDER_TOKEN) and cannot be rotated here.",
-    "internal": "Internal server error."
+    "internal": "Internal server error.",
+    "duplicate_server": "This Traefik instance is already added as server \"{name}\". Adding it again would duplicate all of its routes."
   },
   "auth": {
     "eyebrow": "Secure access",
@@ -196,7 +197,17 @@
     "nothingToImport": "No routers match the current filters.",
     "reason_internal": "Traefik internal",
     "reason_provider": "provider {d} not allowed",
-    "reason_excluded": "excluded by {d}"
+    "reason_excluded": "excluded by {d}",
+    "dupTitle": "Already added as server \"{name}\"",
+    "dupReason_instance": "The API reports the same Traefik process (same version and start time) — it is the same host reached through another address (IP, DNS name or VPN).",
+    "dupReason_endpoint": "The API URL resolves to the same address and port as that server.",
+    "dupHint": "Saving is blocked: the same routers would be published twice. Edit the existing server instead.",
+    "notPublished": "Not published",
+    "duplicates": "Duplicates — will not be published",
+    "duplicate": "duplicate",
+    "duplicateOf": "identical rule already published by {with}",
+    "sharedHost": "shared host",
+    "sharedHostNote": "Host also published by {with} with a different rule — published, but make sure the rules do not overlap."
   },
   "routes": {
     "eyebrow": "Published entries",
@@ -304,7 +315,10 @@
     "passHost": "Pass Host header",
     "passHostHint": "Required when the upstream is another Traefik routing by host.",
     "client": "Client",
-    "appRouter": "App router"
+    "appRouter": "App router",
+    "stDuplicate": "Duplicate",
+    "duplicateTitle": "Not published — duplicate",
+    "duplicateHint": "The older route wins. Disable it (or this one) to choose which server serves the rule:"
   },
   "mw": {
     "eyebrow": "Request pipeline",

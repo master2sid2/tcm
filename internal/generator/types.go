@@ -95,8 +95,10 @@ type MiddlewarePlan struct {
 
 // RoutePlan is the effective result for a single route, shown in the UI.
 type RoutePlan struct {
-	Published    bool             `json:"published"`
-	Reason       string           `json:"reason,omitempty"`
+	Published bool   `json:"published"`
+	Reason    string `json:"reason,omitempty"`
+	// DuplicateOf is the route that already publishes the same rule from another source.
+	DuplicateOf  int64            `json:"duplicateOf,omitzero"`
 	Routers      []string         `json:"routers"`
 	Rule         string           `json:"rule"`
 	Hosts        []string         `json:"hosts"`

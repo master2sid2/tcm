@@ -219,13 +219,18 @@ function ServerForm({ initial, globalInterval, onClose, onSaved }) {
 
 function TestModal({ res, onClose }) {
   const routers = res.routers || [];
-  const included = routers.filter((r) => r.included);
+  const included = routers.filter((r) => r.included && r.conflict !== 'rule');
+  const duplicates = routers.filter((r) => r.included && r.conflict === 'rule');
   const ignored = routers.filter((r) => !r.included);
+  const dup = res.duplicate;
   return html`<${Modal} title=${t('servers.testTitle')} onClose=${onClose}
     footer=${html`<${Button} kind="primary" onClick=${onClose}>${t('common.ok')}<//>`}>
     <div class="form">
+      ${dup &&
+      html`<${Callout} kind="bad" title=${t('servers.dupTitle', { name: dup.serverName })}>
+        <p>${t('servers.dupReason_' + dup.reason)}</p><p class="muted" style="margin-top:6px">${t('servers.dupHint')}</p><//>`}
       ${res.ok
-        ? html`<${Callout} kind="ok" title=${t('servers.testOkTitle', { v: res.version })}>
+        ? html`<${Callout} kind=${dup ? 'warn' : 'ok'} title=${t('servers.testOkTitle', { v: res.version })}>
             <p class="mono" style="font-size:12px">${res.apiUrl} · ${res.durationMs} ms</p><//>`
         : html`<${Callout} kind="bad" title=${t('servers.testFailed')}>
             <p class="mono" style="font-size:12px;word-break:break-word">${res.error}</p>
@@ -233,7 +238,7 @@ function TestModal({ res, onClose }) {
       ${res.ok &&
       html`<div class="mini-stats">
           <div><b>${included.length}</b><span>${t('servers.willImport')}</span></div>
-          <div><b>${ignored.length}</b><span>${t('servers.ignored')}</span></div>
+          <div><b>${duplicates.length + ignored.length}</b><span>${t('servers.notPublished')}</span></div>
           <div><b>${res.middlewares}</b><span>${t('nav.middlewares')}</span></div>
         </div>
         <dl class="kv"><dt>${t('servers.entryPoints')}</dt>
@@ -245,9 +250,21 @@ function TestModal({ res, onClose }) {
           : html`<div class="mw-list">${included.map(
               (r) => html`<div class="mw-item"><${Icon} name="check" class="ok" />
                 <div class="grow"><span class="name">${r.name}</span><span class="note mono">${r.rule}</span></div>
+                ${r.conflict === 'host' ? html`<${Badge} kind="warn" icon="alert" title=${r.conflictWith}>${t('servers.sharedHost')}<//>` : null}
                 ${r.tls ? html`<${Badge} kind="flow" icon="lock">TLS<//>` : html`<${Badge} kind="outline">HTTP<//>`}
-              </div>`,
+              </div>
+              ${r.conflict === 'host' ? html`<div class="mw-item" style="padding-top:0;border-top:0"><span style="width:16px"></span>
+                <span class="note">${t('servers.sharedHostNote', { with: r.conflictWith })}</span></div>` : null}`,
             )}</div>`}
+
+        ${duplicates.length > 0 &&
+        html`<div class="list-title">${t('servers.duplicates')} (${duplicates.length})</div>
+          <div class="mw-list">${duplicates.map(
+            (r) => html`<div class="mw-item"><${Icon} name="x" class="bad" />
+              <div class="grow"><span class="name">${r.name}</span><span class="note">${t('servers.duplicateOf', { with: r.conflictWith })}</span></div>
+              <${Badge} kind="bad">${t('servers.duplicate')}<//>
+            </div>`,
+          )}</div>`}
 
         ${ignored.length > 0 &&
         html`<div class="list-title">${t('servers.ignored')} (${ignored.length})</div>

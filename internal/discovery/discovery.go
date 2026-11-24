@@ -3,7 +3,11 @@ package discovery
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"log/slog"
+	"net"
+	"net/url"
 	"path"
 	"slices"
 	"strings"
@@ -150,6 +154,13 @@ func (p *Poller) Sync(ctx context.Context, sv *store.Server) (store.SyncStats, e
 		_ = p.st.SetServerError(ctx, sv.ID, err.Error(), int(time.Since(start).Milliseconds()))
 		return store.SyncStats{}, err
 	}
+	// The same Traefik added twice (e.g. by IP and by DNS name) would duplicate every route:
+	// only the server added first is synchronised.
+	if other, err := p.st.ServerByInstance(ctx, snap.Version.InstanceID(), sv.ID); err == nil && other.ID < sv.ID {
+		err := fmt.Errorf("duplicate: this is the same Traefik instance as server %q; remove one of them", other.Name)
+		_ = p.st.SetServerError(ctx, sv.ID, err.Error(), int(time.Since(start).Milliseconds()))
+		return store.SyncStats{}, err
+	}
 	res := Convert(sv, snap)
 	res.DurationMs = int(time.Since(start).Milliseconds())
 	stats, err := p.st.ApplySync(ctx, sv, res)
@@ -181,7 +192,7 @@ func Fetch(ctx context.Context, sv *store.Server, timeout time.Duration) (*traef
 
 // Convert filters the snapshot according to the server rules and maps it to store types.
 func Convert(sv *store.Server, snap *traefik.Snapshot) *store.SyncResult {
-	res := &store.SyncResult{Version: snap.Version.Version}
+	res := &store.SyncResult{Version: snap.Version.Version, InstanceID: snap.Version.InstanceID()}
 	for _, ep := range snap.EntryPoints {
 		res.EntryPoints = append(res.EntryPoints, store.EntryPoint{Name: ep.Name, Address: ep.Address, Port: traefik.PortFromAddress(ep.Address)})
 	}
@@ -222,6 +233,76 @@ func Convert(sv *store.Server, snap *traefik.Snapshot) *store.SyncResult {
 		})
 	}
 	return res
+}
+
+// Duplicate explains why a server is considered the same Traefik as an existing one.
+type Duplicate struct {
+	ServerID   int64  `json:"serverId"`
+	ServerName string `json:"serverName"`
+	// Reason is "instance" (same process: version and start time match) or
+	// "endpoint" (the API URL resolves to the same address and port).
+	Reason string `json:"reason"`
+}
+
+// FindDuplicate checks sv against the other servers. snap is optional: without it only the
+// resolved API endpoint is compared.
+func FindDuplicate(ctx context.Context, st *store.Store, sv *store.Server, snap *traefik.Snapshot) (*Duplicate, error) {
+	if snap != nil {
+		other, err := st.ServerByInstance(ctx, snap.Version.InstanceID(), sv.ID)
+		if err == nil {
+			return &Duplicate{ServerID: other.ID, ServerName: other.Name, Reason: "instance"}, nil
+		}
+		if !errors.Is(err, store.ErrNotFound) {
+			return nil, err
+		}
+	}
+	mine := Endpoints(ctx, sv.APIURL)
+	if len(mine) == 0 {
+		return nil, nil
+	}
+	servers, err := st.ListServers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, o := range servers {
+		if o.ID == sv.ID {
+			continue
+		}
+		for _, e := range Endpoints(ctx, o.APIURL) {
+			if slices.Contains(mine, e) {
+				return &Duplicate{ServerID: o.ID, ServerName: o.Name, Reason: "endpoint"}, nil
+			}
+		}
+	}
+	return nil, nil
+}
+
+// Endpoints resolves an API URL to "ip:port" pairs (best effort, short timeout).
+func Endpoints(ctx context.Context, apiURL string) []string {
+	u, err := url.Parse(apiURL)
+	if err != nil || u.Hostname() == "" {
+		return nil
+	}
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	host := u.Hostname()
+	ips := []string{host}
+	if net.ParseIP(host) == nil {
+		ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+		defer cancel()
+		if ips, err = net.DefaultResolver.LookupHost(ctx, host); err != nil {
+			return nil
+		}
+	}
+	out := make([]string, 0, len(ips))
+	for _, ip := range ips {
+		if p := net.ParseIP(ip); p != nil {
+			out = append(out, net.JoinHostPort(p.String(), port))
+		}
+	}
+	return out
 }
 
 // Reasons why a router is not imported.

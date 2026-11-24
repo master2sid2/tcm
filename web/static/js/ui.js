@@ -295,7 +295,7 @@ export function useAsync(fn, deps = [], interval = 0) {
 /** Human readable text for an API error, translated by its code when possible. */
 export function errorText(err) {
   if (!err) return '';
-  return tOr('errors.' + err.code, err.message);
+  return tOr('errors.' + err.code, err.message, err.details);
 }
 
 /** Translates validation details into per-field messages. */

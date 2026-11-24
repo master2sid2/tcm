@@ -12,7 +12,7 @@ func jsonUnmarshal(s string, dst any) error { return json.Unmarshal([]byte(s), d
 const serverCols = `id, name, slug, api_url, auth_type, auth_username, auth_password, auth_token, api_skip_verify,
 	upstream_host, upstream_mode, upstream_scheme, upstream_port, upstream_verify, auto_publish, providers, exclude,
 	enabled, notes, created_at, updated_at, last_sync_at, last_ok_at, last_error, traefik_version, entrypoints,
-	poll_interval, last_duration_ms`
+	poll_interval, last_duration_ms, instance_id`
 
 func scanServer(row interface{ Scan(...any) error }) (*Server, error) {
 	var sv Server
@@ -21,7 +21,7 @@ func scanServer(row interface{ Scan(...any) error }) (*Server, error) {
 	err := row.Scan(&sv.ID, &sv.Name, &sv.Slug, &sv.APIURL, &sv.AuthType, &sv.AuthUsername, &sv.AuthPassword, &sv.AuthToken,
 		&sv.APISkipVerify, &sv.UpstreamHost, &sv.UpstreamMode, &sv.UpstreamScheme, &sv.UpstreamPort, &sv.UpstreamVerify,
 		&sv.AutoPublish, &providers, &exclude, &sv.Enabled, &sv.Notes, &sv.CreatedAt, &sv.UpdatedAt, &lastSync, &lastOK,
-		&sv.LastError, &sv.TraefikVersion, &eps, &sv.PollInterval, &sv.LastDurationMs)
+		&sv.LastError, &sv.TraefikVersion, &eps, &sv.PollInterval, &sv.LastDurationMs, &sv.InstanceID)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -102,6 +102,7 @@ func (s *Store) SetServerError(ctx context.Context, id int64, msg string, durMs 
 // SyncResult is the outcome of a successful poll of an app Traefik.
 type SyncResult struct {
 	DurationMs  int
+	InstanceID  string
 	Version     string
 	EntryPoints []EntryPoint
 	Routes      []*Route // discovered routes (only app_* and rule fields are meaningful)
@@ -202,10 +203,20 @@ func (s *Store) ApplySync(ctx context.Context, sv *Server, res *SyncResult) (Syn
 	}
 
 	if _, err := tx.ExecContext(ctx, `UPDATE servers SET last_sync_at = ?, last_ok_at = ?, last_error = '', traefik_version = ?,
-		entrypoints = ?, last_duration_ms = ? WHERE id = ?`, t, t, res.Version, toJSON(nonNil(res.EntryPoints)), res.DurationMs, sv.ID); err != nil {
+		entrypoints = ?, last_duration_ms = ?, instance_id = ? WHERE id = ?`, t, t, res.Version, toJSON(nonNil(res.EntryPoints)),
+		res.DurationMs, res.InstanceID, sv.ID); err != nil {
 		return st, err
 	}
 	return st, tx.Commit()
+}
+
+// ServerByInstance returns another server already known to run the given Traefik instance.
+func (s *Store) ServerByInstance(ctx context.Context, instanceID string, excludeID int64) (*Server, error) {
+	if instanceID == "" {
+		return nil, ErrNotFound
+	}
+	return scanServer(s.db.QueryRowContext(ctx, `SELECT `+serverCols+` FROM servers WHERE instance_id = ? AND id <> ? ORDER BY id LIMIT 1`,
+		instanceID, excludeID))
 }
 
 // ListDiscoveredMiddlewares returns discovered middlewares (all servers when serverID is 0).

@@ -389,6 +389,7 @@ table.table { width: 100%; border-collapse: collapse; }
 .mw-item svg { width: 16px; height: 16px; flex: none; }
 .mw-item .ok { color: var(--ok); }
 .mw-item .no { color: var(--text-faint); }
+.mw-item .bad { color: var(--bad); }
 .list-title { font-family: var(--font-display); font-size: 11px; font-weight: 600; letter-spacing: .14em; text-transform: uppercase; color: var(--text-dim); margin: 4px 0 -4px; }
 .callout p { margin: 0; }
 .callout .title { font-weight: 600; }

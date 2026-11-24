@@ -211,3 +211,39 @@ func keys[V any](m map[string]V) []string {
 	slices.Sort(out)
 	return out
 }
+
+func TestRuleConflictsAcrossServers(t *testing.T) {
+	a := server()
+	b := server()
+	b.ID, b.Name, b.Slug = 2, "App 02", "app-02"
+	first := discovered(1, "web@docker", "Host(`x.io`)", nil, nil)
+	dupe := discovered(2, "web@docker", "Host( \"x.io\" )", nil, nil) // same rule, other formatting
+	dupe.ServerID = new(int64(2))
+	split := discovered(3, "api@docker", "Host(`x.io`) && PathPrefix(`/api`)", nil, nil)
+	split.ServerID = new(int64(2))
+	in := &Input{Servers: []*store.Server{a, b}, Routes: []*store.Route{first, dupe, split}}
+
+	res := gen(t, in)
+	if !res.Plans[1].Published || res.Plans[2].Published || res.Plans[2].DuplicateOf != 1 {
+		t.Fatalf("plans: %+v / %+v", res.Plans[1], res.Plans[2])
+	}
+	if !res.Plans[3].Published {
+		t.Fatal("same host with a different rule must still be published")
+	}
+	var hostWarn bool
+	for _, w := range res.Warnings {
+		if w.RouteID == 3 && strings.Contains(w.Message, "host x.io") {
+			hostWarn = true
+		}
+	}
+	if !hostWarn {
+		t.Fatalf("expected shared-host warning, got %+v", res.Warnings)
+	}
+
+	// Disabling the winner lets the duplicate through.
+	first.Enabled = false
+	res = gen(t, in)
+	if !res.Plans[2].Published {
+		t.Fatalf("duplicate should be published once the original is disabled: %+v", res.Plans[2])
+	}
+}

@@ -14,6 +14,7 @@ function routeLabel(r) {
 function statusOf(r, plan, warnCount) {
   if (r.missing) return { kind: 'bad', label: t('routes.stMissing') };
   if (!r.enabled) return { kind: '', label: t('routes.stDisabled') };
+  if (plan?.duplicateOf) return { kind: 'bad', label: t('routes.stDuplicate') };
   if (!plan?.published) return { kind: 'bad', label: t('routes.stError') };
   if (warnCount) return { kind: 'warn', label: t('routes.stWarn') };
   return { kind: 'ok', label: t('routes.stLive') };
@@ -58,7 +59,7 @@ export function RoutesPage() {
       if (status === 'published' && !plan?.published) return false;
       if (status === 'unpublished' && plan?.published) return false;
       if (status === 'missing' && !r.missing) return false;
-      if (status === 'warnings' && !warnsBy[r.id]) return false;
+      if (status === 'warnings' && !warnsBy[r.id] && !plan?.duplicateOf) return false;
       if (s && !`${r.rule} ${r.ruleOverride} ${r.sourceName} ${r.name} ${(plan?.upstreams || []).join(' ')}`.toLowerCase().includes(s)) return false;
       return true;
     });
@@ -385,7 +386,10 @@ function RouteDrawer({ id, data, servers, settings, mws, onClose, onSaved }) {
 
 function FlowView({ plan, route, sv }) {
   if (!plan.published) {
-    return html`<${Callout} kind=${route.enabled ? 'bad' : 'info'} title=${t('routes.notPublished')}><p>${plan.reason}</p><//>`;
+    return html`<${Callout} kind=${route.enabled ? 'bad' : 'info'} title=${plan.duplicateOf ? t('routes.duplicateTitle') : t('routes.notPublished')}>
+      <p>${plan.reason}</p>
+      ${plan.duplicateOf ? html`<p class="muted" style="margin-top:6px">${t('routes.duplicateHint')} <a href=${'#/routes/' + plan.duplicateOf}>#${plan.duplicateOf} →</a></p>` : null}
+    <//>`;
   }
   return html`<div class="route-flow">
     <div class="hop"><small>${t('routes.client')}</small><b>${plan.hosts.join(', ') || plan.rule}</b></div>

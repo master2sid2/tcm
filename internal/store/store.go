@@ -160,6 +160,7 @@ var migrations = []string{
 	);`,
 	`ALTER TABLE servers ADD COLUMN poll_interval INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE servers ADD COLUMN last_duration_ms INTEGER NOT NULL DEFAULT 0;`,
+	`ALTER TABLE servers ADD COLUMN instance_id TEXT NOT NULL DEFAULT '';`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

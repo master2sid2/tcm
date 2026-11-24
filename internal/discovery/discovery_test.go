@@ -73,3 +73,17 @@ func TestCheckReasonsAndInterval(t *testing.T) {
 		t.Fatalf("server interval = %v", got)
 	}
 }
+
+func TestEndpointsAndInstanceID(t *testing.T) {
+	got := Endpoints(t.Context(), "http://127.0.0.1:8080")
+	if len(got) != 1 || got[0] != "127.0.0.1:8080" {
+		t.Fatalf("endpoints = %v", got)
+	}
+	if got := Endpoints(t.Context(), "https://[::1]"); len(got) != 1 || got[0] != "[::1]:443" {
+		t.Fatalf("ipv6 endpoints = %v", got)
+	}
+	v := traefik.Version{Version: "3.8.0", StartDate: "2026-11-24T21:41:42.045114945Z"}
+	if v.InstanceID() != "3.8.0@2026-11-24T21:41:42.045114945Z" || (traefik.Version{Version: "2.0"}).InstanceID() != "" {
+		t.Fatal("instance id")
+	}
+}

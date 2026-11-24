@@ -92,8 +92,19 @@ type EntryPoint struct {
 
 // Version as reported by /api/version.
 type Version struct {
-	Version  string `json:"Version"`
-	Codename string `json:"Codename"`
+	Version   string `json:"Version"`
+	Codename  string `json:"Codename"`
+	StartDate string `json:"startDate"`
+}
+
+// InstanceID identifies a running Traefik process: version plus its start time with
+// nanosecond precision. The same instance reached through different addresses (IP, DNS,
+// VPN) yields the same value. Empty when the API does not report a start date.
+func (v Version) InstanceID() string {
+	if v.StartDate == "" {
+		return ""
+	}
+	return v.Version + "@" + v.StartDate
 }
 
 // Snapshot is everything TCM needs from one Traefik.

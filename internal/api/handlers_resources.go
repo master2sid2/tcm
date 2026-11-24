@@ -204,6 +204,9 @@ func (s *Server) handleCreateServer(w http.ResponseWriter, r *http.Request) {
 		validationErr(w, errs)
 		return
 	}
+	if s.rejectDuplicate(w, r, sv) {
+		return
+	}
 	if err := s.st.CreateServer(r.Context(), sv); err != nil {
 		s.storeErr(w, err)
 		return
@@ -233,6 +236,9 @@ func (s *Server) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 		validationErr(w, errs)
 		return
 	}
+	if s.rejectDuplicate(w, r, sv) {
+		return
+	}
 	if err := s.st.UpdateServer(r.Context(), sv); err != nil {
 		s.storeErr(w, err)
 		return
@@ -242,6 +248,27 @@ func (s *Server) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
 		s.syncAsync(sv)
 	}
 	writeJSON(w, http.StatusOK, viewServer(sv))
+}
+
+// rejectDuplicate refuses to store a server that is the same Traefik as an existing one.
+// The API is queried with a short timeout; when it is unreachable only the resolved address is compared.
+func (s *Server) rejectDuplicate(w http.ResponseWriter, r *http.Request, sv *store.Server) bool {
+	if !sv.Enabled {
+		return false // a disabled duplicate is harmless and must stay editable (e.g. to switch it off)
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
+	defer cancel()
+	snap, _ := discovery.Fetch(ctx, sv, min(s.cfg.PollTimeout, 3*time.Second))
+	dup, err := discovery.FindDuplicate(ctx, s.st, sv, snap)
+	if err != nil || dup == nil {
+		return false
+	}
+	writeJSON(w, http.StatusConflict, apiError{
+		Error:   "this Traefik instance is already added as server \"" + dup.ServerName + "\"",
+		Code:    "duplicate_server",
+		Details: map[string]string{"name": dup.ServerName, "reason": dup.Reason},
+	})
+	return true
 }
 
 func (s *Server) syncAsync(sv *store.Server) {
@@ -313,7 +340,18 @@ func (s *Server) handleTestServer(w http.ResponseWriter, r *http.Request) {
 	snap, err := discovery.Fetch(r.Context(), sv, s.cfg.PollTimeout)
 	took := time.Since(start).Milliseconds()
 	if err != nil {
-		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error(), "apiUrl": sv.APIURL, "durationMs": took})
+		dup, _ := discovery.FindDuplicate(r.Context(), s.st, sv, nil)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": false, "error": err.Error(), "apiUrl": sv.APIURL, "durationMs": took, "duplicate": dup})
+		return
+	}
+	dup, err := discovery.FindDuplicate(r.Context(), s.st, sv, snap)
+	if err != nil {
+		s.storeErr(w, err)
+		return
+	}
+	published, err := s.publishedClaims(r.Context(), sv.ID)
+	if err != nil {
+		s.storeErr(w, err)
 		return
 	}
 	res := discovery.Convert(sv, snap)
@@ -325,16 +363,67 @@ func (s *Server) handleTestServer(w http.ResponseWriter, r *http.Request) {
 		Included bool   `json:"included"`
 		Reason   string `json:"reason,omitempty"`
 		Detail   string `json:"detail,omitempty"`
+		// Conflict is "rule" (an identical rule is already published elsewhere: this router
+		// will not be published) or "host" (same host, different rule: warning only).
+		Conflict     string `json:"conflict,omitempty"`
+		ConflictWith string `json:"conflictWith,omitempty"`
 	}
 	items := []item{}
 	for _, rt := range snap.Routers {
 		ok, reason, detail := discovery.Check(sv, &rt)
-		items = append(items, item{Name: rt.Name, Provider: rt.Provider, Rule: rt.Rule, TLS: rt.TLS != nil, Included: ok, Reason: reason, Detail: detail})
+		it := item{Name: rt.Name, Provider: rt.Provider, Rule: rt.Rule, TLS: rt.TLS != nil, Included: ok, Reason: reason, Detail: detail}
+		if ok {
+			if c, hit := published.rules[generator.NormalizeRule(rt.Rule)]; hit {
+				it.Conflict, it.ConflictWith = "rule", c
+			} else {
+				for _, h := range generator.ExtractHosts(rt.Rule) {
+					if c, hit := published.hosts[h]; hit {
+						it.Conflict, it.ConflictWith = "host", h+" — "+c
+						break
+					}
+				}
+			}
+		}
+		items = append(items, it)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok": true, "apiUrl": sv.APIURL, "durationMs": took, "version": snap.Version.Version, "entryPoints": res.EntryPoints,
-		"routers": items, "included": len(res.Routes), "middlewares": len(res.Middlewares),
+		"routers": items, "included": len(res.Routes), "middlewares": len(res.Middlewares), "duplicate": dup,
 	})
+}
+
+// claims maps normalized rules and hosts of currently published routes to a readable owner.
+type claims struct {
+	rules map[string]string
+	hosts map[string]string
+}
+
+// publishedClaims collects what is published now, ignoring routes of excludeServer.
+func (s *Server) publishedClaims(ctx context.Context, excludeServer int64) (claims, error) {
+	c := claims{rules: map[string]string{}, hosts: map[string]string{}}
+	res, in, err := s.generate(ctx)
+	if err != nil {
+		return c, err
+	}
+	names := map[int64]string{}
+	for _, sv := range in.Servers {
+		names[sv.ID] = sv.Name
+	}
+	for _, rt := range in.Routes {
+		plan := res.Plans[rt.ID]
+		if !plan.Published || (rt.ServerID != nil && *rt.ServerID == excludeServer && rt.Source == store.SourceDiscovered) {
+			continue
+		}
+		label := "manual route " + rt.Name
+		if rt.Source == store.SourceDiscovered && rt.ServerID != nil {
+			label = names[*rt.ServerID] + " / " + rt.SourceName
+		}
+		c.rules[generator.NormalizeRule(plan.Rule)] = label
+		for _, h := range plan.Hosts {
+			c.hosts[h] = label
+		}
+	}
+	return c, nil
 }
 
 // --- routes ------------------------------------------------------------------------------

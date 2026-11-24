@@ -103,10 +103,32 @@ func (g *generator) warn(routeID int64, sev, format string, args ...any) {
 	g.res.Warnings = append(g.res.Warnings, Warning{RouteID: routeID, Severity: sev, Message: fmt.Sprintf(format, args...)})
 }
 
+// claim records which route publishes a rule or host, for conflict detection.
+type claim struct {
+	id     int64
+	source string // "s<id>" for a server, "m<id>" for a manual route
+	label  string
+}
+
+func (g *generator) claimOf(r *store.Route, sv *store.Server) claim {
+	if r.Source == store.SourceManual || sv == nil {
+		return claim{id: r.ID, source: "m" + strconv.FormatInt(r.ID, 10), label: "manual route " + r.Name}
+	}
+	return claim{id: r.ID, source: "s" + strconv.FormatInt(sv.ID, 10), label: sv.Name + " / " + r.SourceName}
+}
+
+// NormalizeRule makes rules comparable: whitespace is dropped and quotes unified.
+func NormalizeRule(rule string) string {
+	rule = strings.ReplaceAll(rule, `"`, "`")
+	return strings.Join(strings.Fields(rule), "")
+}
+
 func (g *generator) run() {
 	routes := slices.Clone(g.in.Routes)
-	// Stable order: discovered routes keep their natural name; collisions get a suffix.
+	// Stable order: older routes win name collisions and rule conflicts.
 	slices.SortStableFunc(routes, func(a, b *store.Route) int { return int(a.ID - b.ID) })
+	ruleOwner := map[string]claim{}
+	hostOwners := map[string][]claim{}
 
 	for _, r := range routes {
 		plan := RoutePlan{Rule: r.EffectiveRule(), Routers: []string{}, Upstreams: []string{}, Middlewares: []MiddlewarePlan{}}
@@ -131,8 +153,38 @@ func (g *generator) run() {
 			g.res.Plans[r.ID] = plan
 			continue
 		}
+
+		// The same rule coming from another server (or a manual route) would make two LB
+		// routers fight for the same requests: the older route wins, this one is held back.
+		me := g.claimOf(r, sv)
+		norm := NormalizeRule(plan.Rule)
+		if owner, ok := ruleOwner[norm]; ok && owner.source != me.source {
+			plan.Reason = fmt.Sprintf("duplicate: route #%d (%s) already publishes the same rule", owner.id, owner.label)
+			plan.DuplicateOf = owner.id
+			g.warn(r.ID, SevWarn, "%s is not published: route #%d (%s) already publishes the same rule %s; disable one of them",
+				me.label, owner.id, owner.label, plan.Rule)
+			g.res.Plans[r.ID] = plan
+			continue
+		}
+
 		g.emitRoute(r, sv, &plan)
 		g.res.Plans[r.ID] = plan
+		if !plan.Published {
+			continue
+		}
+		if _, ok := ruleOwner[norm]; !ok {
+			ruleOwner[norm] = me
+		}
+		// Same host with a different rule may be a deliberate split by path: warn only.
+		for _, h := range plan.Hosts {
+			for _, o := range hostOwners[h] {
+				if o.source != me.source {
+					g.warn(r.ID, SevWarn, "host %s is also published by route #%d (%s) with a different rule; make sure the rules do not overlap",
+						h, o.id, o.label)
+				}
+			}
+			hostOwners[h] = append(hostOwners[h], me)
+		}
 	}
 
 	if len(g.cfg.HTTP.Routers) == 0 {
