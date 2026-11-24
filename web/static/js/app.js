@@ -1,5 +1,5 @@
 import { html, render, useState, useEffect } from '/vendor/preact-htm.js';
-import { AppCtx, RANK, getTheme, setTheme } from '/js/ctx.js';
+import { AppCtx, RANK, getTheme, setTheme, loadVersion, versionLabel } from '/js/ctx.js';
 import { api, setUnauthorizedHandler } from '/js/api.js';
 import { initI18n, t, LANGUAGES, currentLang, setLang } from '/js/i18n.js';
 import { Icon, BrandMark, Button, Field, Callout, Toasts, ConfirmHost, errorText, fieldErrors, initials } from '/js/ui.js';
@@ -87,7 +87,7 @@ function Shell({ me, onLogout }) {
   return html`<${AppCtx.Provider} value=${{ me, can, counts, refreshCounts, route }}>
     <div class="shell">
       <aside class="sidebar">
-        <div class="brand"><${BrandMark} /><div><div class="brand-name">TCM</div><div class="brand-sub">${t('app.tagline')}</div></div></div>
+        <div class="brand"><${BrandMark} /><div><div class="brand-name">TCM <span class="ver" title=${t('app.version') + ': ' + versionLabel()}>${versionLabel()}</span></div><div class="brand-sub">${t('app.tagline')}</div></div></div>
         <nav class="nav">
           <div class="nav-label">${t('nav.groupMain')}</div>
           ${PAGES.filter((p) => p.group === 'main').map(link)}
@@ -121,7 +121,7 @@ function AuthArt() {
       <rect x="40" y="350" width="90" height="60" rx="6" fill="var(--panel-2)" stroke="var(--signal)" />
       <text x="85" y="386" text-anchor="middle" fill="var(--signal)" font-family="Chakra Petch" font-weight="700" font-size="16">LB</text>
     </svg>
-    <div style="position:relative"><div class="row"><${BrandMark} /><span class="brand-name">TCM</span></div></div>
+    <div style="position:relative"><div class="row"><${BrandMark} /><span class="brand-name">TCM</span><span class="ver">${versionLabel()}</span></div></div>
     <div style="position:relative" class="stack">
       <div class="big" dangerouslySetInnerHTML=${{ __html: t('auth.hero') }}></div>
       <p class="lede">${t('auth.lede')}</p>
@@ -172,6 +172,7 @@ function SetupScreen({ onDone }) {
         <${Field} label=${t('auth.confirmPassword')} error=${fe.confirm}><input class="input" type="password" value=${f.confirm} onInput=${set('confirm')} required autocomplete="new-password" /><//>
         <${Button} kind="primary" type="submit" loading=${busy}>${t('setup.submit')}<//>
       </form>
+      <div class="auth-version">TCM ${versionLabel()}</div>
     </div>
   </div>`;
 }
@@ -201,6 +202,7 @@ function LoginScreen({ onDone }) {
         <${Field} label=${t('auth.password')}><input class="input" type="password" value=${f.password} onInput=${(e) => setF({ ...f, password: e.currentTarget.value })} required autocomplete="current-password" /><//>
         <${Button} kind="primary" type="submit" loading=${busy}>${t('auth.submit')}<//>
       </form>
+      <div class="auth-version">TCM ${versionLabel()}</div>
     </div>
   </div>`;
 }
@@ -236,4 +238,4 @@ function Root() {
 }
 
 setTheme(getTheme());
-initI18n().then(() => render(html`<${Root} />`, document.getElementById('app')));
+Promise.all([initI18n(), loadVersion()]).then(() => render(html`<${Root} />`, document.getElementById('app')));

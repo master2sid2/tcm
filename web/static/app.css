@@ -99,7 +99,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
 }
 .brand { display: flex; align-items: center; gap: 10px; padding: 20px 20px 18px; border-bottom: 1px solid var(--line); }
 .brand-mark { width: 30px; height: 30px; flex: none; }
-.brand-name { font-family: var(--font-display); font-weight: 700; font-size: 19px; letter-spacing: 0.14em; }
+.brand-name { white-space: nowrap; font-family: var(--font-display); font-weight: 700; font-size: 19px; letter-spacing: 0.14em; }
 .brand-sub { font-family: var(--font-mono); font-size: 10px; color: var(--text-faint); letter-spacing: 0.08em; text-transform: uppercase; }
 .nav { padding: 14px 10px; display: flex; flex-direction: column; gap: 2px; overflow-y: auto; flex: 1; }
 .nav-label {
@@ -450,9 +450,15 @@ input[type="checkbox"] { accent-color: var(--signal); width: 15px; height: 15px;
 .auth-form { display: flex; align-items: center; justify-content: center; padding: 40px; }
 .auth-card { width: min(380px, 100%); display: flex; flex-direction: column; gap: 18px; }
 .auth-card h2 { font-size: 24px; }
-@media (max-width: 860px) { .auth { grid-template-columns: 1fr; } .auth-art { display: none; } }
+@media (max-width: 860px) { .auth { grid-template-columns: 1fr; } .auth-art { display: none; } .auth-version { display: block; } }
 
 .lang-pick { position: absolute; top: 16px; right: 16px; }
+.ver {
+  font-family: var(--font-mono); font-size: 10px; font-weight: 500; letter-spacing: 0; color: var(--text-faint);
+  border: 1px solid var(--line-strong); border-radius: 3px; padding: 1px 5px; vertical-align: 3px; margin-left: 4px;
+  display: inline-block; white-space: nowrap; max-width: 84px; overflow: hidden; text-overflow: ellipsis; line-height: 1.4;
+}
+.auth-version { display: none; position: absolute; bottom: 16px; right: 20px; font-family: var(--font-mono); font-size: 11px; color: var(--text-faint); }
 .skeleton { height: 14px; border-radius: 3px; background: linear-gradient(90deg, var(--panel-2), var(--panel-3), var(--panel-2)); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }

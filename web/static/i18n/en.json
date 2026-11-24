@@ -1,6 +1,7 @@
 {
   "app": {
-    "tagline": "Traefik Config Manager"
+    "tagline": "Traefik Config Manager",
+    "version": "Version"
   },
   "nav": {
     "groupMain": "Traffic",

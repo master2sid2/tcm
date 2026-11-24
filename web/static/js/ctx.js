@@ -5,6 +5,19 @@ export const AppCtx = createContext(null);
 export const useApp = () => useContext(AppCtx);
 export const RANK = { viewer: 1, editor: 2, admin: 3 };
 
+// Application version, loaded once at startup (shown on the login screen and in the sidebar).
+let version = '';
+export const appVersion = () => version;
+export async function loadVersion() {
+  try {
+    const res = await fetch('/api/version');
+    version = (await res.json()).version || '';
+  } catch {
+    version = '';
+  }
+}
+export const versionLabel = () => (/^\d/.test(version) ? 'v' + version : version);
+
 export function navigate(path) {
   location.hash = '#/' + path.replace(/^\//, '');
 }
