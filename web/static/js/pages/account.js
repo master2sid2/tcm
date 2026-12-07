@@ -2,7 +2,7 @@ import { html, useState } from '/vendor/preact-htm.js';
 import { api } from '/js/api.js';
 import { t, LANGUAGES, currentLang, setLang, fmtDate } from '/js/i18n.js';
 import { PageHead, useApp, getTheme, setTheme } from '/js/ctx.js';
-import { Button, Field, Seg, Panel, Callout, toast, errorText, fieldErrors } from '/js/ui.js';
+import { Button, Field, Seg, Panel, Callout, toast, errorText, fieldErrors, PasswordInput } from '/js/ui.js';
 
 export function AccountPage() {
   const { me } = useApp();
@@ -58,9 +58,9 @@ export function AccountPage() {
       <${Panel} title=${t('account.changePassword')}>
         <form class="form" style="max-width:420px" onSubmit=${change}>
           ${err && err.code !== 'validation' ? html`<${Callout} kind="bad"><p>${errorText(err)}</p><//>` : null}
-          <${Field} label=${t('account.currentPassword')} error=${fe.current}><input class="input" type="password" value=${f.current} onInput=${(e) => setF({ ...f, current: e.currentTarget.value })} autocomplete="current-password" required /><//>
-          <${Field} label=${t('users.newPassword')} error=${fe.new} help=${t('auth.passwordHelp')}><input class="input" type="password" value=${f.new} onInput=${(e) => setF({ ...f, new: e.currentTarget.value })} autocomplete="new-password" required /><//>
-          <${Field} label=${t('auth.confirmPassword')} error=${fe.confirm}><input class="input" type="password" value=${f.confirm} onInput=${(e) => setF({ ...f, confirm: e.currentTarget.value })} autocomplete="new-password" required /><//>
+          <${Field} label=${t('account.currentPassword')} error=${fe.current}><${PasswordInput} value=${f.current} onInput=${(e) => setF({ ...f, current: e.currentTarget.value })} autocomplete="current-password" required /><//>
+          <${Field} label=${t('users.newPassword')} error=${fe.new} help=${t('auth.passwordHelp')}><${PasswordInput} value=${f.new} onInput=${(e) => setF({ ...f, new: e.currentTarget.value })} autocomplete="new-password" required /><//>
+          <${Field} label=${t('auth.confirmPassword')} error=${fe.confirm}><${PasswordInput} value=${f.confirm} onInput=${(e) => setF({ ...f, confirm: e.currentTarget.value })} autocomplete="new-password" required /><//>
           <div><${Button} kind="primary" type="submit" loading=${busy}>${t('account.update')}<//></div>
         </form>
       <//>

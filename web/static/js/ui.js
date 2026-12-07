@@ -29,6 +29,8 @@ const ICONS = {
   logout: '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><path d="M21 12H9"/>',
   moon: '<path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>',
   sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  eyeOff: '<path d="M9.9 4.24A9.1 9.1 0 0 1 12 4c6.5 0 10 8 10 8a17.6 17.6 0 0 1-2.16 3.19M6.6 6.6A17.3 17.3 0 0 0 2 12s3.5 7 10 7a9.7 9.7 0 0 0 5.4-1.6"/><path d="M14.12 14.12A3 3 0 1 1 9.88 9.88"/><path d="m2 2 20 20"/>',
   key: '<circle cx="7.5" cy="15.5" r="5.5"/><path d="m21 2-9.6 9.6M15.5 7.5l3 3L22 7l-3-3"/>',
   user: '<circle cx="12" cy="8" r="4"/><path d="M4 21v-1a6 6 0 0 1 6-6h4a6 6 0 0 1 6 6v1"/>',
   globe: '<circle cx="12" cy="12" r="10"/><path d="M2 12h20M12 2a15 15 0 0 1 0 20 15 15 0 0 1 0-20"/>',
@@ -67,6 +69,38 @@ export function Field({ label, help, error, children, class: cls = '' }) {
     ${label ? html`<label>${label}</label>` : null}
     ${children}
     ${error ? html`<div class="err">${error}</div>` : help ? html`<div class="help">${help}</div>` : null}
+  </div>`;
+}
+
+// PasswordInput is a password field that warns when Caps Lock is on or a non-Latin keyboard layout
+// is active (the key typed differs from the Latin letter of the physical key), and can reveal the value.
+export function PasswordInput({ value, onInput, class: cls = '', reveal = true, ...rest }) {
+  const [caps, setCaps] = useState(false);
+  const [layout, setLayout] = useState(false);
+  const [shown, setShown] = useState(false);
+  const check = (e) => {
+    if (e.getModifierState) setCaps(e.getModifierState('CapsLock'));
+    // e.code names the physical key (KeyA..KeyZ); e.key is what the layout produces.
+    if (e.type === 'keydown' && /^Key[A-Z]$/.test(e.code || '') && e.key?.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      setLayout(!/^[a-z]$/i.test(e.key));
+    }
+  };
+  const clear = () => {
+    setCaps(false);
+    setLayout(false);
+  };
+  const warn = [caps && t('auth.capsLock'), layout && t('auth.layout')].filter(Boolean);
+  return html`<div class="pw">
+    <div class="pw-box">
+      <input ...${rest} class=${'input ' + cls} type=${shown ? 'text' : 'password'} value=${value} onInput=${onInput}
+        onKeyDown=${check} onKeyUp=${check} onMouseDown=${check} onBlur=${clear} spellcheck=${false} autocapitalize="off" />
+      ${reveal &&
+      html`<button type="button" class="pw-eye" onClick=${() => setShown(!shown)} aria-pressed=${shown}
+        aria-label=${shown ? t('auth.hidePassword') : t('auth.showPassword')} title=${shown ? t('auth.hidePassword') : t('auth.showPassword')}>
+        <${Icon} name=${shown ? 'eyeOff' : 'eye'} />
+      </button>`}
+    </div>
+    <div class="pw-warn" role="status" aria-live="polite">${warn.map((w) => html`<span><${Icon} name="alert" />${w}</span>`)}</div>
   </div>`;
 }
 

@@ -2,7 +2,7 @@ import { html, render, useState, useEffect } from '/vendor/preact-htm.js';
 import { AppCtx, RANK, getTheme, setTheme, loadVersion, versionLabel } from '/js/ctx.js';
 import { api, setUnauthorizedHandler } from '/js/api.js';
 import { initI18n, t, LANGUAGES, currentLang, setLang } from '/js/i18n.js';
-import { Icon, BrandMark, Button, Field, Callout, Toasts, ConfirmHost, errorText, fieldErrors, initials } from '/js/ui.js';
+import { Icon, BrandMark, Button, Field, Callout, Toasts, ConfirmHost, errorText, fieldErrors, initials, PasswordInput } from '/js/ui.js';
 import { OverviewPage } from '/js/pages/overview.js';
 import { ServersPage } from '/js/pages/servers.js';
 import { RoutesPage } from '/js/pages/routes.js';
@@ -170,8 +170,8 @@ function SetupScreen({ onDone }) {
         ${err && err.code !== 'validation' ? html`<${Callout} kind="bad"><p>${errorText(err)}</p><//>` : null}
         <${Field} label=${t('setup.token')} error=${fe.token}><input class="input mono" value=${f.token} onInput=${set('token')} required autocomplete="off" /><//>
         <${Field} label=${t('auth.username')} error=${fe.username}><input class="input" value=${f.username} onInput=${set('username')} required autocomplete="username" /><//>
-        <${Field} label=${t('auth.password')} error=${fe.password} help=${t('auth.passwordHelp')}><input class="input" type="password" value=${f.password} onInput=${set('password')} required autocomplete="new-password" /><//>
-        <${Field} label=${t('auth.confirmPassword')} error=${fe.confirm}><input class="input" type="password" value=${f.confirm} onInput=${set('confirm')} required autocomplete="new-password" /><//>
+        <${Field} label=${t('auth.password')} error=${fe.password} help=${t('auth.passwordHelp')}><${PasswordInput} value=${f.password} onInput=${set('password')} required autocomplete="new-password" /><//>
+        <${Field} label=${t('auth.confirmPassword')} error=${fe.confirm}><${PasswordInput} value=${f.confirm} onInput=${set('confirm')} required autocomplete="new-password" /><//>
         <${Button} kind="primary" type="submit" loading=${busy}>${t('setup.submit')}<//>
       </form>
       <div class="auth-version">TCM ${versionLabel()}</div>
@@ -201,7 +201,7 @@ function LoginScreen({ onDone }) {
         <div><div class="mono" style="color:var(--signal);font-size:11px;letter-spacing:.12em;text-transform:uppercase">${t('auth.eyebrow')}</div><h2>${t('auth.title')}</h2></div>
         ${err ? html`<${Callout} kind="bad"><p>${errorText(err)}</p><//>` : null}
         <${Field} label=${t('auth.username')}><input class="input" value=${f.username} onInput=${(e) => setF({ ...f, username: e.currentTarget.value })} required autofocus autocomplete="username" /><//>
-        <${Field} label=${t('auth.password')}><input class="input" type="password" value=${f.password} onInput=${(e) => setF({ ...f, password: e.currentTarget.value })} required autocomplete="current-password" /><//>
+        <${Field} label=${t('auth.password')}><${PasswordInput} value=${f.password} onInput=${(e) => setF({ ...f, password: e.currentTarget.value })} required autocomplete="current-password" /><//>
         <${Button} kind="primary" type="submit" loading=${busy}>${t('auth.submit')}<//>
       </form>
       <div class="auth-version">TCM ${versionLabel()}</div>

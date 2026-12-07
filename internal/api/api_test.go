@@ -327,3 +327,18 @@ func jsonNum(v any) string {
 	b, _ := json.Marshal(v)
 	return string(b)
 }
+
+func TestClaimKey(t *testing.T) {
+	for _, c := range []struct{ proto, rule, want string }{
+		{"", "Host(`a.lan`)", "http|Host(`a.lan`)"},
+		{"http", "Host( \"a.lan\" )", "http|Host(`a.lan`)"},
+		{"tcp", "HostSNI(`db.lan`)", "tcp|HostSNI(`db.lan`)"},
+		{"tcp", "HostSNI(`*`)", ""}, // competes per entry point only
+		{"udp", "", ""},
+		{"http", "", ""},
+	} {
+		if got := claimKey(c.proto, c.rule); got != c.want {
+			t.Errorf("claimKey(%q, %q) = %q, want %q", c.proto, c.rule, got, c.want)
+		}
+	}
+}

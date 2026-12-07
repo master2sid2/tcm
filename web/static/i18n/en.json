@@ -85,7 +85,11 @@
     "passwordHelp": "At least 8 characters.",
     "passwordsMismatch": "Passwords do not match.",
     "hero": "One edge.<br/><em>Every</em> app.",
-    "lede": "TCM reads the routers your app-server Traefik instances discover from Docker labels and turns them into a single, consistent configuration for the central load balancer."
+    "lede": "TCM reads the routers your app-server Traefik instances discover from Docker labels and turns them into a single, consistent configuration for the central load balancer.",
+    "capsLock": "Caps Lock is on.",
+    "layout": "The keyboard layout is not Latin.",
+    "showPassword": "Show password",
+    "hidePassword": "Hide password"
   },
   "setup": {
     "eyebrow": "First start",

@@ -399,11 +399,14 @@ func (s *Server) handleTestServer(w http.ResponseWriter, r *http.Request) {
 	type item struct {
 		Name     string `json:"name"`
 		Provider string `json:"provider"`
+		Protocol string `json:"protocol"`
 		Rule     string `json:"rule"`
 		TLS      bool   `json:"tls"`
-		Included bool   `json:"included"`
-		Reason   string `json:"reason,omitempty"`
-		Detail   string `json:"detail,omitempty"`
+		// Passthrough is set for TCP routers that pass TLS through.
+		Passthrough bool   `json:"passthrough"`
+		Included    bool   `json:"included"`
+		Reason      string `json:"reason,omitempty"`
+		Detail      string `json:"detail,omitempty"`
 		// Conflict is "rule" (an identical rule is already published elsewhere: this router
 		// will not be published) or "host" (same host, different rule: warning only).
 		Conflict     string `json:"conflict,omitempty"`
@@ -412,11 +415,13 @@ func (s *Server) handleTestServer(w http.ResponseWriter, r *http.Request) {
 	items := []item{}
 	for _, rt := range snap.Routers {
 		ok, reason, detail := discovery.Check(sv, &rt)
-		it := item{Name: rt.Name, Provider: rt.Provider, Rule: rt.Rule, TLS: rt.TLS != nil, Included: ok, Reason: reason, Detail: detail}
+		proto := cmp.Or(rt.Protocol, store.ProtoHTTP)
+		it := item{Name: rt.Name, Provider: rt.Provider, Protocol: proto, Rule: rt.Rule, TLS: rt.TLS != nil,
+			Passthrough: rt.TLS != nil && rt.TLS.Passthrough, Included: ok, Reason: reason, Detail: detail}
 		if ok {
-			if c, hit := published.rules[generator.NormalizeRule(rt.Rule)]; hit {
+			if c, hit := published.rules[claimKey(proto, rt.Rule)]; hit && claimKey(proto, rt.Rule) != "" {
 				it.Conflict, it.ConflictWith = "rule", c
-			} else {
+			} else if proto == store.ProtoHTTP {
 				for _, h := range generator.ExtractHosts(rt.Rule) {
 					if c, hit := published.hosts[h]; hit {
 						it.Conflict, it.ConflictWith = "host", h+" — "+c
@@ -431,6 +436,17 @@ func (s *Server) handleTestServer(w http.ResponseWriter, r *http.Request) {
 		"ok": true, "apiUrl": sv.APIURL, "durationMs": took, "version": snap.Version.Version, "entryPoints": res.EntryPoints,
 		"routers": items, "included": len(res.Routes), "middlewares": len(res.Middlewares), "duplicate": dup,
 	})
+}
+
+// claimKey identifies a rule for the conflict preview. UDP routes and the TCP catch-all
+// HostSNI(`*`) compete per LB entry point, which the preview does not resolve: no key.
+func claimKey(protocol, rule string) string {
+	protocol = cmp.Or(protocol, store.ProtoHTTP)
+	norm := generator.NormalizeRule(rule)
+	if norm == "" || protocol == store.ProtoUDP || (protocol == store.ProtoTCP && norm == "HostSNI(`*`)") {
+		return ""
+	}
+	return protocol + "|" + norm
 }
 
 // claims maps normalized rules and hosts of currently published routes to a readable owner.
@@ -459,9 +475,13 @@ func (s *Server) publishedClaims(ctx context.Context, excludeServer int64) (clai
 		if rt.Source == store.SourceDiscovered && rt.ServerID != nil {
 			label = names[*rt.ServerID] + " / " + rt.SourceName
 		}
-		c.rules[generator.NormalizeRule(plan.Rule)] = label
-		for _, h := range plan.Hosts {
-			c.hosts[h] = label
+		if key := claimKey(rt.Protocol, plan.Rule); key != "" {
+			c.rules[key] = label
+		}
+		if cmp.Or(rt.Protocol, store.ProtoHTTP) == store.ProtoHTTP {
+			for _, h := range plan.Hosts {
+				c.hosts[h] = label
+			}
 		}
 	}
 	return c, nil

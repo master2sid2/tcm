@@ -2,7 +2,7 @@ import { html, useState } from '/vendor/preact-htm.js';
 import { api } from '/js/api.js';
 import { t, relTime } from '/js/i18n.js';
 import { PageHead, useApp } from '/js/ctx.js';
-import { Button, Field, Switch, Seg, Modal, Panel, Badge, Callout, useAsync, Loading, ErrorBox, toast, confirmDialog, errorText, fieldErrors, initials } from '/js/ui.js';
+import { Button, Field, Switch, Seg, Modal, Panel, Badge, Callout, useAsync, Loading, ErrorBox, toast, confirmDialog, errorText, fieldErrors, initials, PasswordInput } from '/js/ui.js';
 
 const ROLES = ['admin', 'editor', 'viewer'];
 
@@ -79,7 +79,7 @@ function UserForm({ initial, self, onClose, onSaved }) {
       ${err && err.code !== 'validation' ? html`<${Callout} kind="bad"><p>${errorText(err)}</p><//>` : null}
       <${Field} label=${t('auth.username')} error=${fe.username}><input class="input" value=${f.username} disabled=${!isNew} onInput=${(e) => setF({ ...f, username: e.currentTarget.value })} autocomplete="off" /><//>
       <${Field} label=${isNew ? t('auth.password') : t('users.newPassword')} error=${fe.password} help=${isNew ? t('auth.passwordHelp') : t('users.keepPassword')}>
-        <input class="input" type="password" value=${f.password} onInput=${(e) => setF({ ...f, password: e.currentTarget.value })} autocomplete="new-password" />
+        <${PasswordInput} value=${f.password} onInput=${(e) => setF({ ...f, password: e.currentTarget.value })} autocomplete="new-password" />
       <//>
       <${Field} label=${t('users.role')} error=${fe.role}>
         <${Seg} value=${f.role} disabled=${self} onChange=${(v) => setF({ ...f, role: v })} options=${ROLES.map((r) => ({ value: r, label: t('roles.' + r) }))} />

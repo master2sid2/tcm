@@ -3,6 +3,19 @@
 All notable changes to this project are documented here. Versions follow
 [semantic versioning](https://semver.org).
 
+## [v0.2.1] - 2026-12-08
+
+### Added
+
+- Password fields warn when Caps Lock is on or the keyboard layout is not Latin, and have a
+  show/hide button.
+
+### Fixed
+
+- The connection test of a server no longer reports UDP routers, or TCP `HostSNI(*)` routers on
+  different entry points, as duplicates of each other. It shows the protocol and TLS passthrough
+  of each router.
+
 ## [v0.2.0] - 2026-12-07
 
 ### Added

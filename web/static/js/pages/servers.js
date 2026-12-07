@@ -4,7 +4,7 @@ import { t, relTime } from '/js/i18n.js';
 import { PageHead, useApp } from '/js/ctx.js';
 import {
   Button, Field, Switch, Seg, Tags, Modal, Badge, Empty, Callout, Icon, useAsync, Loading, ErrorBox,
-  toast, confirmDialog, errorText, fieldErrors, fmtInterval,
+  toast, confirmDialog, errorText, fieldErrors, fmtInterval, PasswordInput
 } from '/js/ui.js';
 
 const EMPTY = {
@@ -172,10 +172,10 @@ function ServerForm({ initial, globalInterval, onClose, onSaved }) {
         ${f.authType === 'basic' &&
         html`<div class="form-row">
           <${Field} label=${t('auth.username')} error=${fe.authUsername}><input class="input" value=${f.authUsername} onInput=${inp('authUsername')} autocomplete="off" /><//>
-          <${Field} label=${t('auth.password')} help=${initial.authPasswordSet ? t('servers.keepSecret') : ''}><input class="input" type="password" value=${f.authPassword} onInput=${inp('authPassword')} autocomplete="new-password" /><//>
+          <${Field} label=${t('auth.password')} help=${initial.authPasswordSet ? t('servers.keepSecret') : ''}><${PasswordInput} value=${f.authPassword} onInput=${inp('authPassword')} autocomplete="new-password" /><//>
         </div>`}
         ${f.authType === 'bearer' &&
-        html`<${Field} label=${t('servers.token')} error=${fe.authToken} help=${initial.authTokenSet ? t('servers.keepSecret') : ''}><input class="input mono" type="password" value=${f.authToken} onInput=${inp('authToken')} autocomplete="off" /><//>`}
+        html`<${Field} label=${t('servers.token')} error=${fe.authToken} help=${initial.authTokenSet ? t('servers.keepSecret') : ''}><${PasswordInput} class="mono" value=${f.authToken} onInput=${inp('authToken')} autocomplete="off" /><//>`}
         <${Switch} checked=${f.apiSkipVerify} onChange=${(v) => set('apiSkipVerify', v)} label=${t('servers.skipVerify')} hint=${t('servers.skipVerifyHint')} />
       </div>
 
@@ -217,6 +217,15 @@ function ServerForm({ initial, globalInterval, onClose, onSaved }) {
   ${test && html`<${TestModal} res=${test} onClose=${() => setTest(null)} />`}`;
 }
 
+// ProtoBadge shows how an app router will be published: TLS, passthrough or plain, per protocol.
+function ProtoBadge({ r }) {
+  const proto = (r.protocol || 'http').toUpperCase();
+  if (r.protocol === 'udp') return html`<${Badge} kind="outline">UDP<//>`;
+  if (r.passthrough) return html`<${Badge} kind="flow" icon="lock">${proto} · ${t('routes.passthrough')}<//>`;
+  if (r.tls) return html`<${Badge} kind="flow" icon="lock">${r.protocol === 'tcp' ? 'TCP+TLS' : 'TLS'}<//>`;
+  return html`<${Badge} kind="outline">${proto}<//>`;
+}
+
 function TestModal({ res, onClose }) {
   const routers = res.routers || [];
   const included = routers.filter((r) => r.included && r.conflict !== 'rule');
@@ -249,9 +258,9 @@ function TestModal({ res, onClose }) {
           ? html`<p class="faint" style="margin:0">${t('servers.nothingToImport')}</p>`
           : html`<div class="mw-list">${included.map(
               (r) => html`<div class="mw-item"><${Icon} name="check" class="ok" />
-                <div class="grow"><span class="name">${r.name}</span><span class="note mono">${r.rule}</span></div>
+                <div class="grow"><span class="name">${r.name}</span><span class="note mono">${r.rule || (r.protocol === 'udp' ? 'UDP' : '')}</span></div>
                 ${r.conflict === 'host' ? html`<${Badge} kind="warn" icon="alert" title=${r.conflictWith}>${t('servers.sharedHost')}<//>` : null}
-                ${r.tls ? html`<${Badge} kind="flow" icon="lock">TLS<//>` : html`<${Badge} kind="outline">HTTP<//>`}
+                <${ProtoBadge} r=${r} />
               </div>
               ${r.conflict === 'host' ? html`<div class="mw-item" style="padding-top:0;border-top:0"><span style="width:16px"></span>
                 <span class="note">${t('servers.sharedHostNote', { with: r.conflictWith })}</span></div>` : null}`,
@@ -270,7 +279,7 @@ function TestModal({ res, onClose }) {
         html`<div class="list-title">${t('servers.ignored')} (${ignored.length})</div>
           <div class="mw-list">${ignored.map(
             (r) => html`<div class="mw-item" style="opacity:.75"><${Icon} name="x" class="no" />
-              <div class="grow"><span class="name">${r.name}</span><span class="note mono">${r.rule}</span></div>
+              <div class="grow"><span class="name">${r.name}</span><span class="note mono">${r.rule || (r.protocol === 'udp' ? 'UDP' : '')}</span></div>
               <${Badge} kind=${r.reason === 'excluded' ? 'warn' : ''}>${t('servers.reason_' + r.reason, { d: r.detail })}<//>
             </div>`,
           )}</div>`}`}
