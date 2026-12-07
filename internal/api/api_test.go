@@ -28,9 +28,14 @@ func fakeTraefik(t *testing.T) *httptest.Server {
 		case "/api/version":
 			_, _ = io.WriteString(w, `{"Version":"3.6.0","startDate":"2026-12-01T10:00:00.123456789Z"}`)
 		case "/api/entrypoints":
-			_, _ = io.WriteString(w, `[{"name":"web","address":":80"}]`)
+			_, _ = io.WriteString(w, `[{"name":"web","address":":80"},{"name":"pg","address":":5432"},{"name":"dns","address":":53/udp"}]`)
 		case "/api/http/routers":
 			_, _ = io.WriteString(w, `[{"name":"whoami@docker","provider":"docker","service":"whoami","rule":"Host(`+"`w.test`"+`)","entryPoints":["web"],"status":"enabled"}]`)
+		case "/api/tcp/routers":
+			// Same name as the HTTP router: protocols are separate namespaces.
+			_, _ = io.WriteString(w, `[{"name":"whoami@docker","provider":"docker","service":"pg","rule":"HostSNI(`+"`*`"+`)","entryPoints":["pg"],"status":"enabled"}]`)
+		case "/api/udp/routers":
+			http.NotFound(w, r) // older Traefik without UDP
 		default:
 			_, _ = io.WriteString(w, `[]`)
 		}
@@ -243,7 +248,7 @@ func TestIdempotentUpserts(t *testing.T) {
 
 	// Discovered routes are found by server and router name.
 	api.must(http.StatusOK, http.MethodPost, "/api/v1/servers/app-01/sync", nil)
-	routes := api.must(http.StatusOK, http.MethodGet, "/api/v1/routes?server=app-01&name=whoami", nil)["routes"].([]any)
+	routes := api.must(http.StatusOK, http.MethodGet, "/api/v1/routes?server=app-01&name=whoami&protocol=http", nil)["routes"].([]any)
 	if len(routes) != 1 {
 		t.Fatalf("routes = %v", routes)
 	}
@@ -251,6 +256,35 @@ func TestIdempotentUpserts(t *testing.T) {
 	if r := api.must(http.StatusOK, http.MethodPatch, "/api/v1/routes/"+id, map[string]any{"enabled": false}); r["enabled"] != false || r["rule"] != "Host(`w.test`)" {
 		t.Fatalf("route patch: %v", r)
 	}
+
+	// TCP routers are imported next to HTTP ones; the missing UDP endpoint is not an error.
+	tcp := api.must(http.StatusOK, http.MethodGet, "/api/v1/routes?server=app-01&protocol=tcp", nil)
+	if rs := tcp["routes"].([]any); len(rs) != 1 || rs[0].(map[string]any)["sourceName"] != "whoami@docker" {
+		t.Fatalf("tcp routes = %v", tcp["routes"])
+	}
+	tcpID := jsonNum(tcp["routes"].([]any)[0].(map[string]any)["id"])
+	if p := tcp["plans"].(map[string]any)[tcpID].(map[string]any); p["published"] != true || p["protocol"] != "tcp" {
+		t.Fatalf("tcp plan = %v", p)
+	}
+	api.must(http.StatusUnprocessableEntity, http.MethodPatch, "/api/v1/routes/"+tcpID, map[string]any{"protocol": "udp"})
+
+	// Manual TCP and UDP routes take host:port upstreams and an LB entry point.
+	ssh := map[string]any{"protocol": "tcp", "rule": "HostSNI(`*`)", "upstreams": []string{"10.0.0.9:22"}, "lbEntryPoints": []string{"ssh"}}
+	api.must(http.StatusCreated, http.MethodPut, "/api/v1/routes/ssh", ssh)
+	api.must(http.StatusUnprocessableEntity, http.MethodPut, "/api/v1/routes/ssh2",
+		map[string]any{"protocol": "tcp", "rule": "HostSNI(`*`)", "upstreams": []string{"http://10.0.0.9:22"}, "lbEntryPoints": []string{"ssh"}})
+	api.must(http.StatusUnprocessableEntity, http.MethodPut, "/api/v1/routes/dns", map[string]any{"protocol": "udp", "upstreams": []string{"10.0.0.53:53"}})
+	dns := api.must(http.StatusCreated, http.MethodPut, "/api/v1/routes/dns",
+		map[string]any{"protocol": "udp", "upstreams": []string{"10.0.0.53:53"}, "lbEntryPoints": []string{"dns"}})
+	if dns["rule"] != "" || dns["protocol"] != "udp" {
+		t.Fatalf("udp route = %v", dns)
+	}
+	cfg := api.must(http.StatusOK, http.MethodGet, "/api/v1/config", nil)
+	if text := cfg["text"].(string); !strings.Contains(text, `"tcp"`) || !strings.Contains(text, `"udp"`) {
+		t.Fatalf("config has no tcp/udp sections: %v", cfg)
+	}
+	api.must(http.StatusNoContent, http.MethodDelete, "/api/v1/routes/ssh", nil)
+	api.must(http.StatusNoContent, http.MethodDelete, "/api/v1/routes/dns", nil)
 
 	// Manual routes: upsert by name, linked to a server by name.
 	nas := map[string]any{"rule": "Host(`nas.lan`)", "upstreams": []string{"http://10.0.0.9:5000"}, "server": "app-01"}

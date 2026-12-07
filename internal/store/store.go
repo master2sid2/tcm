@@ -174,6 +174,23 @@ var migrations = []string{
 		last_used_ip TEXT NOT NULL DEFAULT ''
 	);
 	CREATE UNIQUE INDEX api_tokens_user_name_uq ON api_tokens(user_id, name COLLATE NOCASE);`,
+	// TCP/UDP routes: HTTP, TCP and UDP routers of one app Traefik live in separate namespaces.
+	`ALTER TABLE routes ADD COLUMN protocol TEXT NOT NULL DEFAULT 'http';
+	ALTER TABLE routes ADD COLUMN lb_entrypoints TEXT NOT NULL DEFAULT '[]';
+	DROP INDEX routes_discovered_uq;
+	CREATE UNIQUE INDEX routes_discovered_uq ON routes(server_id, protocol, source_name) WHERE source = 'discovered';
+	CREATE TABLE discovered_middlewares_v2 (
+		server_id INTEGER NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+		protocol  TEXT NOT NULL DEFAULT 'http',
+		name      TEXT NOT NULL,
+		type      TEXT NOT NULL,
+		config    TEXT NOT NULL,
+		PRIMARY KEY (server_id, protocol, name)
+	);
+	INSERT INTO discovered_middlewares_v2 (server_id, protocol, name, type, config)
+		SELECT server_id, 'http', name, type, config FROM discovered_middlewares;
+	DROP TABLE discovered_middlewares;
+	ALTER TABLE discovered_middlewares_v2 RENAME TO discovered_middlewares;`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

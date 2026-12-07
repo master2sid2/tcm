@@ -172,6 +172,7 @@ paths:
       parameters:
         - { name: server, in: query, description: Server name or ID, schema: { type: string } }
         - { name: source, in: query, schema: { type: string, enum: [discovered, manual] } }
+        - { name: protocol, in: query, schema: { type: string, enum: [http, tcp, udp] } }
         - { name: name, in: query, description: 'Manual route name, or app router name with or without `@provider`', schema: { type: string } }
       responses:
         '200':
@@ -242,7 +243,8 @@ paths:
       summary: Create or update a route
       description: |
         By ID: updates any route. For discovered routes only the LB overrides apply
-        (`enabled`, `ruleOverride`, TLS, certificate, redirect, middlewares, `upstreams`, `passHostHeader`, `notes`).
+        (`enabled`, `ruleOverride`, TLS, certificate, redirect, middlewares, `upstreams`, `lbEntryPoints`,
+        `passHostHeader`, `notes`). The protocol of a route cannot change.
         By name: updates the manual route, or creates it.
       requestBody: { $ref: '#/components/requestBodies/RouteInput' }
       responses:
@@ -621,17 +623,37 @@ components:
             nextSyncAt: { type: [string, 'null'], format: date-time }
     RouteInput:
       type: object
-      description: Fields marked *manual* apply to manual routes only.
+      description: |
+        Fields marked *manual* apply to manual routes only.
+
+        TCP routes match `HostSNI(...)`: a host name needs TLS (passthrough or terminated on the LB),
+        plain TCP can only use the catch-all ``HostSNI(`*`)`` on a dedicated entry point.
+        UDP routes have no rule: one route per LB entry point.
       properties:
+        protocol: { type: string, enum: [http, tcp, udp], default: http, description: '*manual* — set on create, cannot change' }
         name: { type: string, description: '*manual* — unique, 1-63 of [A-Za-z0-9_-], not a plain number' }
         serverId: { type: [integer, 'null'], description: '*manual* — optional server the route belongs to' }
         server: { type: string, description: '*manual* — server name, alternative to serverId' }
         rule: { type: string, description: '*manual* — Traefik rule, e.g. Host(`nas.lan`)' }
         priority: { type: integer, description: '*manual*' }
-        upstreams: { type: array, items: { type: string, format: uri }, description: 'Upstream URLs (required for manual routes; overrides the app server for discovered ones)' }
+        upstreams:
+          type: array
+          items: { type: string }
+          description: 'HTTP: upstream URLs; TCP/UDP: host:port addresses. Required for manual routes; overrides the app server for discovered ones'
+        lbEntryPoints:
+          type: array
+          items: { type: string }
+          description: 'TCP/UDP only: LB entry points. Required for manual routes; discovered routes default to the LB entry point matching the app one by name, then by port'
         enabled: { type: boolean, default: true }
         ruleOverride: { type: string, description: Discovered routes — replace the app rule on the LB }
-        tlsMode: { $ref: '#/components/schemas/Mode' }
+        tlsMode:
+          type: string
+          enum: [auto, 'on', 'off', passthrough]
+          default: auto
+          description: |
+            on/off: terminate TLS on the LB or not. passthrough: forward TLS untouched, routed by SNI
+            (HTTP routes become a TCP router on the HTTPS entry point; the app terminates TLS).
+            auto: HTTP follows the app router and settings; TCP passes TLS through when the app router has TLS.
         certMode: { type: string, enum: [auto, resolver, ca, none], default: auto }
         certResolver: { type: string, description: Required when certMode is resolver }
         redirect: { $ref: '#/components/schemas/Mode' }
@@ -663,6 +685,9 @@ components:
       properties:
         published: { type: boolean }
         reason: { type: string, description: Why the route is not published }
+        protocol: { type: string, enum: [http, tcp, udp] }
+        entryPoints: { type: array, items: { type: string }, description: LB entry points of a TCP/UDP route }
+        passthrough: { type: boolean }
         duplicateOf: { type: integer }
         routers: { type: array, items: { type: string } }
         rule: { type: string }

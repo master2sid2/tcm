@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"errors"
@@ -9,17 +10,17 @@ import (
 
 const routeCols = `id, server_id, source, source_name, name, enabled, missing, app_status, rule, rule_syntax, rule_override,
 	priority, app_entrypoints, app_tls, app_middlewares, app_service, tls_mode, cert_mode, cert_resolver, redirect, mw_mode,
-	mw_disabled, mw_extra, upstreams, pass_host_header, notes, created_at, updated_at, last_seen_at`
+	mw_disabled, mw_extra, upstreams, pass_host_header, notes, created_at, updated_at, last_seen_at, protocol, lb_entrypoints`
 
 func scanRoute(row interface{ Scan(...any) error }) (*Route, error) {
 	var r Route
 	var serverID sql.NullInt64
-	var eps, appTLS, appMws, mwDis, mwExtra, ups string
+	var eps, appTLS, appMws, mwDis, mwExtra, ups, lbEps string
 	var lastSeen sql.NullTime
 	err := row.Scan(&r.ID, &serverID, &r.Source, &r.SourceName, &r.Name, &r.Enabled, &r.Missing, &r.AppStatus, &r.Rule,
 		&r.RuleSyntax, &r.RuleOverride, &r.Priority, &eps, &appTLS, &appMws, &r.AppService, &r.TLSMode, &r.CertMode,
 		&r.CertResolver, &r.Redirect, &r.MwMode, &mwDis, &mwExtra, &ups, &r.PassHostHeader, &r.Notes, &r.CreatedAt,
-		&r.UpdatedAt, &lastSeen)
+		&r.UpdatedAt, &lastSeen, &r.Protocol, &lbEps)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -36,13 +37,14 @@ func scanRoute(row interface{ Scan(...any) error }) (*Route, error) {
 	r.MwDisabled = nonNil(fromJSON[[]string](mwDis))
 	r.MwExtra = nonNil(fromJSON[[]string](mwExtra))
 	r.Upstreams = nonNil(fromJSON[[]string](ups))
+	r.LBEntryPoints = nonNil(fromJSON[[]string](lbEps))
 	r.LastSeenAt = nullTime(lastSeen)
 	return &r, nil
 }
 
 // ListRoutes returns all routes.
 func (s *Store) ListRoutes(ctx context.Context) ([]*Route, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT `+routeCols+` FROM routes ORDER BY server_id IS NULL, server_id, source_name, name`)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+routeCols+` FROM routes ORDER BY server_id IS NULL, server_id, protocol, source_name, name`)
 	if err != nil {
 		return nil, err
 	}
@@ -71,11 +73,12 @@ func (s *Store) GetManualRouteByName(ctx context.Context, name string) (*Route, 
 // CreateManualRoute inserts a manual route.
 func (s *Store) CreateManualRoute(ctx context.Context, r *Route) error {
 	t := now()
-	res, err := s.db.ExecContext(ctx, `INSERT INTO routes (server_id, source, name, enabled, rule, priority, tls_mode, cert_mode,
-		cert_resolver, redirect, mw_mode, mw_extra, upstreams, pass_host_header, notes, created_at, updated_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		r.ServerID, SourceManual, r.Name, b2i(r.Enabled), r.Rule, r.Priority, r.TLSMode, r.CertMode, r.CertResolver,
-		r.Redirect, MwReplace, toJSON(nonNil(r.MwExtra)), toJSON(nonNil(r.Upstreams)), b2i(r.PassHostHeader), r.Notes, t, t)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO routes (server_id, source, protocol, name, enabled, rule, priority, tls_mode, cert_mode,
+		cert_resolver, redirect, mw_mode, mw_extra, upstreams, lb_entrypoints, pass_host_header, notes, created_at, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		r.ServerID, SourceManual, cmp.Or(r.Protocol, ProtoHTTP), r.Name, b2i(r.Enabled), r.Rule, r.Priority, r.TLSMode, r.CertMode, r.CertResolver,
+		r.Redirect, MwReplace, toJSON(nonNil(r.MwExtra)), toJSON(nonNil(r.Upstreams)), toJSON(nonNil(r.LBEntryPoints)),
+		b2i(r.PassHostHeader), r.Notes, t, t)
 	if err != nil {
 		return wrapWriteErr(err)
 	}
@@ -87,11 +90,11 @@ func (s *Store) CreateManualRoute(ctx context.Context, r *Route) error {
 func (s *Store) UpdateRoute(ctx context.Context, r *Route) error {
 	return affected(s.db.ExecContext(ctx, `UPDATE routes SET server_id = ?, name = ?, enabled = ?, rule = CASE WHEN source = ? THEN ? ELSE rule END,
 		rule_override = ?, priority = CASE WHEN source = ? THEN ? ELSE priority END, tls_mode = ?, cert_mode = ?, cert_resolver = ?,
-		redirect = ?, mw_mode = ?, mw_disabled = ?, mw_extra = ?, upstreams = ?, pass_host_header = ?, notes = ?, updated_at = ?
-		WHERE id = ?`,
+		redirect = ?, mw_mode = ?, mw_disabled = ?, mw_extra = ?, upstreams = ?, lb_entrypoints = ?, pass_host_header = ?, notes = ?,
+		updated_at = ? WHERE id = ?`,
 		r.ServerID, r.Name, b2i(r.Enabled), SourceManual, r.Rule, r.RuleOverride, SourceManual, r.Priority, r.TLSMode, r.CertMode,
 		r.CertResolver, r.Redirect, r.MwMode, toJSON(nonNil(r.MwDisabled)), toJSON(nonNil(r.MwExtra)), toJSON(nonNil(r.Upstreams)),
-		b2i(r.PassHostHeader), r.Notes, now(), r.ID))
+		toJSON(nonNil(r.LBEntryPoints)), b2i(r.PassHostHeader), r.Notes, now(), r.ID))
 }
 
 // SetRoutesEnabled toggles publication of several routes at once.

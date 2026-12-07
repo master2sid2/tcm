@@ -470,8 +470,8 @@ func (s *Server) publishedClaims(ctx context.Context, excludeServer int64) (clai
 // --- routes ------------------------------------------------------------------------------
 
 // handleListRoutes lists routes with their effective plans. Optional filters:
-// server (name or ID), source (discovered|manual) and name (manual route name, or the app
-// router name with or without the @provider suffix).
+// server (name or ID), source (discovered|manual), protocol (http|tcp|udp) and name (manual
+// route name, or the app router name with or without the @provider suffix).
 func (s *Server) handleListRoutes(w http.ResponseWriter, r *http.Request) {
 	res, in, err := s.generate(r.Context())
 	if err != nil {
@@ -479,7 +479,7 @@ func (s *Server) handleListRoutes(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	q := r.URL.Query()
-	fServer, fSource, fName := q.Get("server"), q.Get("source"), q.Get("name")
+	fServer, fSource, fName, fProto := q.Get("server"), q.Get("source"), q.Get("name"), q.Get("protocol")
 	var serverID int64 = -1
 	if fServer != "" {
 		serverID = 0 // matches nothing unless found
@@ -496,6 +496,9 @@ func (s *Server) handleListRoutes(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		if fSource != "" && rt.Source != fSource {
+			continue
+		}
+		if fProto != "" && rt.Protocol != fProto {
 			continue
 		}
 		if fName != "" {
@@ -558,7 +561,9 @@ type routeDetail struct {
 type routeReq struct {
 	ServerID *int64 `json:"serverId"`
 	// Server links a manual route to a server by name (alternative to serverId).
-	Server         string   `json:"server,omitempty"`
+	Server string `json:"server,omitempty"`
+	// Protocol (http, tcp, udp) is set when a manual route is created and cannot change.
+	Protocol       string   `json:"protocol"`
 	Name           string   `json:"name"`
 	Enabled        bool     `json:"enabled"`
 	Rule           string   `json:"rule"`
@@ -572,6 +577,7 @@ type routeReq struct {
 	MwDisabled     []string `json:"mwDisabled"`
 	MwExtra        []string `json:"mwExtra"`
 	Upstreams      []string `json:"upstreams"`
+	LBEntryPoints  []string `json:"lbEntryPoints"`
 	PassHostHeader *bool    `json:"passHostHeader"`
 	Notes          string   `json:"notes"`
 }
@@ -579,28 +585,41 @@ type routeReq struct {
 // defaultRouteReq holds the values of fields omitted when a manual route is created.
 func defaultRouteReq() routeReq {
 	return routeReq{
-		Enabled: true, TLSMode: store.ModeAuto, CertMode: store.CertAuto, Redirect: store.ModeAuto, MwMode: store.MwReplace,
-		MwDisabled: []string{}, MwExtra: []string{}, Upstreams: []string{}, PassHostHeader: new(true),
+		Protocol: store.ProtoHTTP, Enabled: true, TLSMode: store.ModeAuto, CertMode: store.CertAuto, Redirect: store.ModeAuto,
+		MwMode: store.MwReplace, MwDisabled: []string{}, MwExtra: []string{}, Upstreams: []string{}, LBEntryPoints: []string{},
+		PassHostHeader: new(true),
 	}
 }
 
 // routeReqOf returns the editable state of a stored route.
 func routeReqOf(rt *store.Route) routeReq {
 	return routeReq{
-		ServerID: rt.ServerID, Name: rt.Name, Enabled: rt.Enabled, Rule: rt.Rule, RuleOverride: rt.RuleOverride,
+		ServerID: rt.ServerID, Protocol: rt.Protocol, Name: rt.Name, Enabled: rt.Enabled, Rule: rt.Rule, RuleOverride: rt.RuleOverride,
 		Priority: rt.Priority, TLSMode: rt.TLSMode, CertMode: rt.CertMode, CertResolver: rt.CertResolver,
 		Redirect: rt.Redirect, MwMode: rt.MwMode, MwDisabled: rt.MwDisabled, MwExtra: rt.MwExtra,
-		Upstreams: rt.Upstreams, PassHostHeader: new(rt.PassHostHeader), Notes: rt.Notes,
+		Upstreams: rt.Upstreams, LBEntryPoints: rt.LBEntryPoints, PassHostHeader: new(rt.PassHostHeader), Notes: rt.Notes,
 	}
 }
 
-var routeNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
+var (
+	routeNameRe      = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
+	entryPointNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,62}$`)
+)
 
 func oneOf(v string, allowed ...string) bool { return slices.Contains(allowed, v) }
 
 func (req *routeReq) apply(rt *store.Route) map[string]string {
 	errs := map[string]string{}
 	manual := rt.Source == store.SourceManual
+	proto := cmp.Or(req.Protocol, store.ProtoHTTP)
+	switch {
+	case !store.ValidProtocol(proto):
+		errs["protocol"] = "must be http, tcp or udp"
+	case rt.ID != 0 && proto != cmp.Or(rt.Protocol, store.ProtoHTTP):
+		errs["protocol"] = "cannot be changed; create a new route"
+	default:
+		rt.Protocol = proto
+	}
 	rt.Enabled = req.Enabled
 	rt.TLSMode = cmp.Or(req.TLSMode, store.ModeAuto)
 	rt.CertMode = cmp.Or(req.CertMode, store.CertAuto)
@@ -610,6 +629,7 @@ func (req *routeReq) apply(rt *store.Route) map[string]string {
 	rt.MwDisabled = cleanList(req.MwDisabled)
 	rt.MwExtra = cleanList(req.MwExtra)
 	rt.Upstreams = cleanList(req.Upstreams)
+	rt.LBEntryPoints = cleanList(req.LBEntryPoints)
 	rt.RuleOverride = strings.TrimSpace(req.RuleOverride)
 	rt.Notes = req.Notes
 	if req.PassHostHeader != nil {
@@ -618,8 +638,15 @@ func (req *routeReq) apply(rt *store.Route) map[string]string {
 		rt.PassHostHeader = true
 	}
 
-	if !oneOf(rt.TLSMode, store.ModeAuto, store.ModeOn, store.ModeOff) {
-		errs["tlsMode"] = "must be auto, on or off"
+	switch rt.Protocol {
+	case store.ProtoUDP:
+		// UDP has no rules, TLS or middlewares.
+		rt.TLSMode, rt.Redirect, rt.RuleOverride = store.ModeAuto, store.ModeAuto, ""
+		rt.MwDisabled, rt.MwExtra = []string{}, []string{}
+	default:
+		if !oneOf(rt.TLSMode, store.ModeAuto, store.ModeOn, store.ModeOff, store.ModePassthrough) {
+			errs["tlsMode"] = "must be auto, on, off or passthrough"
+		}
 	}
 	if !oneOf(rt.Redirect, store.ModeAuto, store.ModeOn, store.ModeOff) {
 		errs["redirect"] = "must be auto, on or off"
@@ -634,11 +661,27 @@ func (req *routeReq) apply(rt *store.Route) map[string]string {
 		errs["mwMode"] = "must be inherit or replace"
 	}
 	for _, u := range rt.Upstreams {
+		if rt.Protocol != store.ProtoHTTP {
+			if err := generator.ValidAddress(u); err != nil {
+				errs["upstreams"] = err.Error()
+				break
+			}
+			continue
+		}
 		pu, err := url.Parse(u)
 		if err != nil || !oneOf(pu.Scheme, "http", "https", "h2c") || pu.Host == "" {
 			errs["upstreams"] = "invalid URL: " + u
 			break
 		}
+	}
+	for _, ep := range rt.LBEntryPoints {
+		if !entryPointNameRe.MatchString(ep) {
+			errs["lbEntryPoints"] = "invalid entry point name: " + ep
+			break
+		}
+	}
+	if rt.Protocol == store.ProtoHTTP && len(rt.LBEntryPoints) > 0 {
+		errs["lbEntryPoints"] = "HTTP routes use the entry points from the settings"
 	}
 
 	if manual {
@@ -654,11 +697,17 @@ func (req *routeReq) apply(rt *store.Route) map[string]string {
 		case isNumber(rt.Name):
 			errs["name"] = "must not be a number"
 		}
-		if rt.Rule == "" {
+		switch {
+		case rt.Protocol == store.ProtoUDP:
+			rt.Rule = ""
+		case rt.Rule == "":
 			errs["rule"] = "required"
 		}
-		if len(rt.Upstreams) == 0 {
-			errs["upstreams"] = "at least one upstream URL is required"
+		if len(rt.Upstreams) == 0 && errs["upstreams"] == "" {
+			errs["upstreams"] = "at least one upstream is required"
+		}
+		if rt.Protocol != store.ProtoHTTP && len(rt.LBEntryPoints) == 0 && errs["lbEntryPoints"] == "" {
+			errs["lbEntryPoints"] = "at least one LB entry point is required"
 		}
 	}
 	return errs

@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -47,8 +48,11 @@ func NewClient(baseURL string, auth Auth, skipVerify bool, timeout time.Duration
 	return &Client{base: u, auth: auth, http: &http.Client{Transport: tr, Timeout: timeout}}, nil
 }
 
-// Router is an HTTP router as reported by /api/http/routers.
+// Router is a router as reported by /api/{http,tcp,udp}/routers. UDP routers have no rule,
+// middlewares or TLS.
 type Router struct {
+	// Protocol is "http", "tcp" or "udp" (set by Fetch, not part of the API response).
+	Protocol    string     `json:"-"`
 	Name        string     `json:"name"`
 	Provider    string     `json:"provider"`
 	EntryPoints []string   `json:"entryPoints"`
@@ -64,6 +68,7 @@ type Router struct {
 
 // RouterTLS is the TLS section of a router.
 type RouterTLS struct {
+	Passthrough  bool     `json:"passthrough"` // TCP only
 	Options      string   `json:"options"`
 	CertResolver string   `json:"certResolver"`
 	Domains      []Domain `json:"domains"`
@@ -75,8 +80,9 @@ type Domain struct {
 	SANs []string `json:"sans"`
 }
 
-// Middleware is an HTTP middleware as reported by /api/http/middlewares.
+// Middleware is a middleware as reported by /api/http/middlewares or /api/tcp/middlewares.
 type Middleware struct {
+	Protocol string // "http" or "tcp"
 	Name     string
 	Provider string
 	Status   string
@@ -115,7 +121,8 @@ type Snapshot struct {
 	Middlewares []Middleware
 }
 
-// Fetch reads the version, entry points, HTTP routers and middlewares.
+// Fetch reads the version, entry points, routers (HTTP, TCP, UDP) and middlewares (HTTP, TCP).
+// TCP and UDP endpoints that are missing (404) count as empty.
 func (c *Client) Fetch(ctx context.Context) (*Snapshot, error) {
 	var s Snapshot
 	if err := c.getJSON(ctx, "/api/version", &s.Version); err != nil {
@@ -124,29 +131,56 @@ func (c *Client) Fetch(ctx context.Context) (*Snapshot, error) {
 	if err := c.getJSON(ctx, "/api/entrypoints", &s.EntryPoints); err != nil {
 		return nil, err
 	}
-	if err := c.getPaged(ctx, "/api/http/routers", func(raw json.RawMessage) error {
-		var items []Router
-		if err := json.Unmarshal(raw, &items); err != nil {
-			return err
+	for _, proto := range []string{"http", "tcp", "udp"} {
+		err := c.getPaged(ctx, "/api/"+proto+"/routers", func(raw json.RawMessage) error {
+			var items []Router
+			if err := json.Unmarshal(raw, &items); err != nil {
+				return err
+			}
+			for i := range items {
+				items[i].Protocol = proto
+			}
+			s.Routers = append(s.Routers, items...)
+			return nil
+		})
+		if err != nil && (proto == "http" || !isNotFound(err)) {
+			return nil, err
 		}
-		s.Routers = append(s.Routers, items...)
-		return nil
-	}); err != nil {
-		return nil, err
 	}
-	if err := c.getPaged(ctx, "/api/http/middlewares", func(raw json.RawMessage) error {
-		var items []map[string]json.RawMessage
-		if err := json.Unmarshal(raw, &items); err != nil {
-			return err
+	for _, proto := range []string{"http", "tcp"} {
+		err := c.getPaged(ctx, "/api/"+proto+"/middlewares", func(raw json.RawMessage) error {
+			var items []map[string]json.RawMessage
+			if err := json.Unmarshal(raw, &items); err != nil {
+				return err
+			}
+			for _, it := range items {
+				m := parseMiddleware(it)
+				m.Protocol = proto
+				s.Middlewares = append(s.Middlewares, m)
+			}
+			return nil
+		})
+		if err != nil && (proto == "http" || !isNotFound(err)) {
+			return nil, err
 		}
-		for _, it := range items {
-			s.Middlewares = append(s.Middlewares, parseMiddleware(it))
-		}
-		return nil
-	}); err != nil {
-		return nil, err
 	}
 	return &s, nil
+}
+
+// statusError is a non-200 response of the API.
+type statusError struct {
+	path   string
+	status int
+	body   string
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("GET %s: HTTP %d %s", e.path, e.status, e.body)
+}
+
+func isNotFound(err error) bool {
+	se, ok := errors.AsType[*statusError](err)
+	return ok && se.status == http.StatusNotFound
 }
 
 // metaKeys are fields of the runtime middleware info that are not configuration.
@@ -243,7 +277,7 @@ func (c *Client) get(ctx context.Context, pathAndQuery string) ([]byte, string, 
 		if len(snippet) > 200 {
 			snippet = snippet[:200]
 		}
-		return nil, "", fmt.Errorf("GET %s: HTTP %d %s", ref.Path, resp.StatusCode, snippet)
+		return nil, "", &statusError{path: ref.Path, status: resp.StatusCode, body: snippet}
 	}
 	return body, resp.Header.Get("X-Next-Page"), nil
 }

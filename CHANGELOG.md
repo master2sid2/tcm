@@ -17,6 +17,14 @@ All notable changes to this project are documented here. Versions follow
   as an alias.
 - `GET /api/v1/routes` filters: `server`, `source`, `name`.
 - Manual routes can reference their server by name (`server`).
+- **TCP and UDP routes.** TCP and UDP routers of app servers are discovered and published next to HTTP ones.
+  TLS of TCP routers is passed through by SNI by default (or terminated on the LB, or plain `HostSNI(*)`).
+  LB entry points are matched to app entry points by name, then by port, or set per route (`lbEntryPoints`).
+  Manual TCP and UDP routes take `host:port` upstreams.
+- **TLS passthrough for HTTP routes** (`tlsMode: passthrough`): the LB routes the TLS stream by SNI to the
+  app Traefik, which terminates TLS with its own certificate.
+- TCP middlewares of app routers are copied to the LB (`inherit` mode).
+- `GET /api/v1/routes` filter `protocol`, and a protocol filter on the Routes page.
 
 ### Changed
 
@@ -27,6 +35,7 @@ All notable changes to this project are documented here. Versions follow
 - Names of servers, manual routes, middlewares and users cannot be plain numbers (they would be
   ambiguous with IDs).
 - The unversioned `/api/...` paths of 0.1 remain as aliases of `/api/v1/...`.
+- The Docker image is cross-compiled on the build platform, so multi-arch builds no longer run Go under emulation.
 
 ### Fixed
 

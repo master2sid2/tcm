@@ -16,6 +16,7 @@ import (
 	"github.com/master2sid2/tcm/internal/generator"
 	"github.com/master2sid2/tcm/internal/staticcfg"
 	"github.com/master2sid2/tcm/internal/store"
+	"github.com/master2sid2/tcm/internal/traefik"
 )
 
 const keyProviderToken = "provider_token"
@@ -64,7 +65,13 @@ func (s *Server) generate(ctx context.Context) (*generator.Result, *generator.In
 	if err != nil {
 		return nil, nil, err
 	}
-	in := &generator.Input{Settings: set, Resolvers: effectiveResolvers(set, s.staticInfo())}
+	info := s.staticInfo()
+	in := &generator.Input{Settings: set, Resolvers: effectiveResolvers(set, info)}
+	if info != nil {
+		for _, ep := range info.EntryPoints {
+			in.EntryPoints = append(in.EntryPoints, store.EntryPoint{Name: ep.Name, Address: ep.Address, Port: traefik.PortFromAddress(ep.Address)})
+		}
+	}
 	if in.Servers, err = s.st.ListServers(ctx); err != nil {
 		return nil, nil, err
 	}
@@ -214,9 +221,16 @@ func (s *Server) handleOverview(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	if res.Config.HTTP != nil {
-		sum.Routers = len(res.Config.HTTP.Routers)
-		sum.Middlewares = len(res.Config.HTTP.Middlewares)
+	if c := res.Config; c.HTTP != nil {
+		sum.Routers += len(c.HTTP.Routers)
+		sum.Middlewares += len(c.HTTP.Middlewares)
+	}
+	if c := res.Config; c.TCP != nil {
+		sum.Routers += len(c.TCP.Routers)
+		sum.Middlewares += len(c.TCP.Middlewares)
+	}
+	if c := res.Config; c.UDP != nil {
+		sum.Routers += len(c.UDP.Routers)
 	}
 	sum.Servers = nonNilSlice(sum.Servers)
 	sum.Warnings = res.Warnings

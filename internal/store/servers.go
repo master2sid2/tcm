@@ -1,6 +1,7 @@
 package store
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -132,27 +133,30 @@ func (s *Store) ApplySync(ctx context.Context, sv *Server, res *SyncResult) (Syn
 	defer func() { _ = tx.Rollback() }()
 	t := now()
 
+	// Routers are identified by protocol and name: HTTP, TCP and UDP names are separate namespaces.
+	key := func(protocol, name string) string { return cmp.Or(protocol, ProtoHTTP) + "/" + name }
 	existing := map[string]int64{}
-	rows, err := tx.QueryContext(ctx, `SELECT id, source_name FROM routes WHERE server_id = ? AND source = ?`, sv.ID, SourceDiscovered)
+	rows, err := tx.QueryContext(ctx, `SELECT id, protocol, source_name FROM routes WHERE server_id = ? AND source = ?`, sv.ID, SourceDiscovered)
 	if err != nil {
 		return st, err
 	}
 	for rows.Next() {
 		var id int64
-		var name string
-		if err := rows.Scan(&id, &name); err != nil {
+		var protocol, name string
+		if err := rows.Scan(&id, &protocol, &name); err != nil {
 			rows.Close()
 			return st, err
 		}
-		existing[name] = id
+		existing[key(protocol, name)] = id
 	}
 	rows.Close()
 
 	seen := map[string]bool{}
 	for _, r := range res.Routes {
-		seen[r.SourceName] = true
+		k := key(r.Protocol, r.SourceName)
+		seen[k] = true
 		appTLS := toJSON(r.AppTLS)
-		if id, ok := existing[r.SourceName]; ok {
+		if id, ok := existing[k]; ok {
 			var changed int
 			err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM routes WHERE id = ? AND (rule <> ? OR rule_syntax <> ? OR priority <> ?
 				OR app_entrypoints <> ? OR app_tls <> ? OR app_middlewares <> ? OR app_service <> ? OR app_status <> ? OR missing <> 0)`,
@@ -174,18 +178,18 @@ func (s *Store) ApplySync(ctx context.Context, sv *Server, res *SyncResult) (Syn
 			}
 			continue
 		}
-		_, err = tx.ExecContext(ctx, `INSERT INTO routes (server_id, source, source_name, enabled, app_status, rule, rule_syntax,
+		_, err = tx.ExecContext(ctx, `INSERT INTO routes (server_id, source, protocol, source_name, enabled, app_status, rule, rule_syntax,
 			priority, app_entrypoints, app_tls, app_middlewares, app_service, created_at, updated_at, last_seen_at)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-			sv.ID, SourceDiscovered, r.SourceName, b2i(sv.AutoPublish), r.AppStatus, r.Rule, r.RuleSyntax, r.Priority,
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+			sv.ID, SourceDiscovered, cmp.Or(r.Protocol, ProtoHTTP), r.SourceName, b2i(sv.AutoPublish), r.AppStatus, r.Rule, r.RuleSyntax, r.Priority,
 			toJSON(nonNil(r.AppEntryPoints)), appTLS, toJSON(nonNil(r.AppMiddlewares)), r.AppService, t, t, t)
 		if err != nil {
 			return st, err
 		}
 		st.Added++
 	}
-	for name, id := range existing {
-		if seen[name] {
+	for k, id := range existing {
+		if seen[k] {
 			continue
 		}
 		res, err := tx.ExecContext(ctx, `UPDATE routes SET missing = 1, updated_at = ? WHERE id = ? AND missing = 0`, t, id)
@@ -201,8 +205,8 @@ func (s *Store) ApplySync(ctx context.Context, sv *Server, res *SyncResult) (Syn
 		return st, err
 	}
 	for _, m := range res.Middlewares {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO discovered_middlewares (server_id, name, type, config) VALUES (?, ?, ?, ?)`,
-			sv.ID, m.Name, m.Type, toJSON(m.Config)); err != nil {
+		if _, err := tx.ExecContext(ctx, `INSERT INTO discovered_middlewares (server_id, protocol, name, type, config) VALUES (?, ?, ?, ?, ?)`,
+			sv.ID, cmp.Or(m.Protocol, ProtoHTTP), m.Name, m.Type, toJSON(m.Config)); err != nil {
 			return st, err
 		}
 	}
@@ -226,13 +230,13 @@ func (s *Store) ServerByInstance(ctx context.Context, instanceID string, exclude
 
 // ListDiscoveredMiddlewares returns discovered middlewares (all servers when serverID is 0).
 func (s *Store) ListDiscoveredMiddlewares(ctx context.Context, serverID int64) ([]*DiscoveredMiddleware, error) {
-	q := `SELECT server_id, name, type, config FROM discovered_middlewares`
+	q := `SELECT server_id, protocol, name, type, config FROM discovered_middlewares`
 	var args []any
 	if serverID > 0 {
 		q += ` WHERE server_id = ?`
 		args = append(args, serverID)
 	}
-	rows, err := s.db.QueryContext(ctx, q+` ORDER BY server_id, name`, args...)
+	rows, err := s.db.QueryContext(ctx, q+` ORDER BY server_id, protocol, name`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -241,7 +245,7 @@ func (s *Store) ListDiscoveredMiddlewares(ctx context.Context, serverID int64) (
 	for rows.Next() {
 		var m DiscoveredMiddleware
 		var cfg string
-		if err := rows.Scan(&m.ServerID, &m.Name, &m.Type, &cfg); err != nil {
+		if err := rows.Scan(&m.ServerID, &m.Protocol, &m.Name, &m.Type, &cfg); err != nil {
 			return nil, err
 		}
 		m.Config = fromJSON[map[string]any](cfg)

@@ -43,10 +43,20 @@ Internet ──▶│ Traefik (edge, TLS, ACME, CA)    │──HTTP/S──▶ 
 
 ## Features
 
-- **Discovery** of HTTP routers per server, with a provider allow-list and router-name exclusion globs. New routers are
+- **Discovery** of HTTP, TCP and UDP routers per server, with a provider allow-list and router-name exclusion globs. New routers are
   published automatically (per-server switch). Routers that vanish are flagged *missing* and unpublished, but their
   overrides are kept. If an app server is unreachable, its last known state stays published.
 - **Manual routes** for services outside Docker: rule builder (hosts + path prefix) or raw rule, one or more upstream URLs.
+  TCP and UDP manual routes take `host:port` addresses and LB entry points.
+- **TCP/UDP routes and TLS passthrough:**
+  - TCP routers whose app router has TLS are passed through by SNI (`tls.passthrough`), so the app keeps
+    terminating TLS with its own certificate. They can also be terminated on the LB, or published as plain
+    ``HostSNI(`*`)`` on a dedicated entry point.
+  - UDP routers become one LB router per entry point.
+  - The LB entry point is the one named like the app entry point, else the one on the same port
+    (from the LB static configuration), or set per route.
+  - Any HTTP route can switch to *passthrough*: the LB forwards TLS by SNI to the app Traefik, which applies
+    the full rule and its middlewares.
 - **TLS on the LB**, following the app labels automatically. When the app router has `tls` and a
   `tls.certresolver`, the LB router gets TLS with the same resolver, mapped resolver or default resolver. Per route
   you can set `auto | on | off` and a certificate source (`auto | resolver | private CA | default certificate`).
@@ -231,6 +241,10 @@ The provider endpoint accepts the token as `X-TCM-Token`, `Authorization: Bearer
 | Certificate *auto* | App resolver → mapping → same name if known → default resolver → default certificate |
 | No app resolver | Global *default for routes without an app resolver*: default cert, resolver or private CA |
 | Service | `loadBalancer` to the upstream with `passHostHeader: true` and `tcm-skipverify` transport for HTTPS upstreams |
+| HTTP router, TLS *passthrough* | TCP router ``HostSNI(`host`)`` with `tls.passthrough` on the HTTPS entry point to the app TLS port (+ HTTP redirect router) |
+| TCP router, app TLS | TCP router with `tls.passthrough` on the matching LB entry point, to `<host>:<port of the app entry point>` |
+| TCP router, no TLS | ``HostSNI(`*`)`` on the matching LB entry point (never on the HTTP/HTTPS entry points) |
+| UDP router | UDP router on the matching LB entry point; one route per entry point |
 
 Disabled routes, missing routers, disabled servers and routes with errors are left out. The reason is shown in the UI.
 
@@ -241,7 +255,10 @@ Disabled routes, missing routers, disabled servers and routes with errors are le
   TCM still reads `tls.certresolver` from the labels to choose the LB resolver.
 - **App API exposure:** the app Traefik API exposes your routing. Restrict it to the LB host, or put it behind basic
   auth/bearer (both are supported per server).
-- **Scope:** only HTTP routers are handled (no TCP/UDP).
+- **TCP/UDP entry points:** dynamic configuration cannot open ports. Declare the entry points (e.g. `postgres: ":5432"`,
+  `dns: ":53/udp"`) in the LB static configuration; with `-traefik-static-config` TCM matches them by name and port.
+  On an entry point shared with HTTP routers, Traefik evaluates TCP routers first, so passthrough by SNI works on
+  `websecure`.
 - **Adding a UI language:**
   1. Copy `web/static/i18n/en.json` to `<code>.json` and translate it.
   2. Register the language in `LANGUAGES` in `web/static/js/i18n.js`.

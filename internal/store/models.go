@@ -89,6 +89,16 @@ type Server struct {
 	EntryPoints []EntryPoint `json:"entryPoints"`
 }
 
+// Route protocols, matching the http, tcp and udp sections of the Traefik configuration.
+const (
+	ProtoHTTP = "http"
+	ProtoTCP  = "tcp"
+	ProtoUDP  = "udp"
+)
+
+// ValidProtocol reports whether p is a known protocol.
+func ValidProtocol(p string) bool { return p == ProtoHTTP || p == ProtoTCP || p == ProtoUDP }
+
 // Route sources.
 const (
 	SourceDiscovered = "discovered"
@@ -100,6 +110,9 @@ const (
 	ModeAuto = "auto"
 	ModeOn   = "on"
 	ModeOff  = "off"
+	// ModePassthrough (TLS mode only) forwards the TLS stream untouched, routed by SNI:
+	// the app Traefik terminates TLS with its own certificate.
+	ModePassthrough = "passthrough"
 )
 
 // Certificate modes for TLS-enabled routes.
@@ -118,6 +131,8 @@ const (
 
 // AppTLS is the TLS section of an app router.
 type AppTLS struct {
+	// Passthrough is set for TCP routers that forward TLS without terminating it.
+	Passthrough  bool        `json:"passthrough,omitzero"`
 	CertResolver string      `json:"certResolver,omitempty"`
 	Options      string      `json:"options,omitempty"`
 	Domains      []TLSDomain `json:"domains,omitempty"`
@@ -132,30 +147,36 @@ type TLSDomain struct {
 // Route is a single published entry on the LB. Discovered routes mirror an app router;
 // manual routes point at arbitrary upstream URLs (e.g. services outside Docker).
 type Route struct {
-	ID             int64      `json:"id"`
-	ServerID       *int64     `json:"serverId"`
-	Source         string     `json:"source"`
-	SourceName     string     `json:"sourceName"`
-	Name           string     `json:"name"`
-	Enabled        bool       `json:"enabled"`
-	Missing        bool       `json:"missing"`
-	AppStatus      string     `json:"appStatus"`
-	Rule           string     `json:"rule"`
-	RuleSyntax     string     `json:"ruleSyntax"`
-	RuleOverride   string     `json:"ruleOverride"`
-	Priority       int        `json:"priority"`
-	AppEntryPoints []string   `json:"appEntryPoints"`
-	AppTLS         *AppTLS    `json:"appTls"`
-	AppMiddlewares []string   `json:"appMiddlewares"`
-	AppService     string     `json:"appService"`
-	TLSMode        string     `json:"tlsMode"`
-	CertMode       string     `json:"certMode"`
-	CertResolver   string     `json:"certResolver"`
-	Redirect       string     `json:"redirect"`
-	MwMode         string     `json:"mwMode"`
-	MwDisabled     []string   `json:"mwDisabled"`
-	MwExtra        []string   `json:"mwExtra"`
-	Upstreams      []string   `json:"upstreams"`
+	ID       int64  `json:"id"`
+	ServerID *int64 `json:"serverId"`
+	// Protocol is http, tcp or udp.
+	Protocol       string   `json:"protocol"`
+	Source         string   `json:"source"`
+	SourceName     string   `json:"sourceName"`
+	Name           string   `json:"name"`
+	Enabled        bool     `json:"enabled"`
+	Missing        bool     `json:"missing"`
+	AppStatus      string   `json:"appStatus"`
+	Rule           string   `json:"rule"`
+	RuleSyntax     string   `json:"ruleSyntax"`
+	RuleOverride   string   `json:"ruleOverride"`
+	Priority       int      `json:"priority"`
+	AppEntryPoints []string `json:"appEntryPoints"`
+	AppTLS         *AppTLS  `json:"appTls"`
+	AppMiddlewares []string `json:"appMiddlewares"`
+	AppService     string   `json:"appService"`
+	TLSMode        string   `json:"tlsMode"`
+	CertMode       string   `json:"certMode"`
+	CertResolver   string   `json:"certResolver"`
+	Redirect       string   `json:"redirect"`
+	MwMode         string   `json:"mwMode"`
+	MwDisabled     []string `json:"mwDisabled"`
+	MwExtra        []string `json:"mwExtra"`
+	// Upstreams are URLs for HTTP routes and host:port addresses for TCP and UDP routes.
+	Upstreams []string `json:"upstreams"`
+	// LBEntryPoints are the LB entry points of a TCP or UDP route; empty for discovered routes
+	// means "the LB entry point matching the app entry point".
+	LBEntryPoints  []string   `json:"lbEntryPoints"`
 	PassHostHeader bool       `json:"passHostHeader"`
 	Notes          string     `json:"notes"`
 	CreatedAt      time.Time  `json:"createdAt"`
@@ -174,8 +195,9 @@ func (r *Route) EffectiveRule() string {
 // DiscoveredMiddleware is a middleware definition read from an app Traefik.
 type DiscoveredMiddleware struct {
 	ServerID int64          `json:"serverId"`
-	Name     string         `json:"name"` // qualified, e.g. "auth@docker"
-	Type     string         `json:"type"` // config key, e.g. "basicAuth"
+	Protocol string         `json:"protocol"` // http or tcp
+	Name     string         `json:"name"`     // qualified, e.g. "auth@docker"
+	Type     string         `json:"type"`     // config key, e.g. "basicAuth"
 	Config   map[string]any `json:"config"`
 }
 

@@ -2,6 +2,7 @@
 package discovery
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
@@ -201,6 +202,7 @@ func Convert(sv *store.Server, snap *traefik.Snapshot) *store.SyncResult {
 			continue
 		}
 		route := &store.Route{
+			Protocol:       cmp.Or(r.Protocol, store.ProtoHTTP),
 			SourceName:     r.Name,
 			AppStatus:      r.Status,
 			Rule:           r.Rule,
@@ -216,7 +218,7 @@ func Convert(sv *store.Server, snap *traefik.Snapshot) *store.SyncResult {
 			route.AppMiddlewares = append(route.AppMiddlewares, qualify(m, r.Provider))
 		}
 		if r.TLS != nil {
-			t := &store.AppTLS{CertResolver: r.TLS.CertResolver, Options: r.TLS.Options}
+			t := &store.AppTLS{Passthrough: r.TLS.Passthrough, CertResolver: r.TLS.CertResolver, Options: r.TLS.Options}
 			for _, d := range r.TLS.Domains {
 				t.Domains = append(t.Domains, store.TLSDomain{Main: d.Main, SANs: d.SANs})
 			}
@@ -229,7 +231,7 @@ func Convert(sv *store.Server, snap *traefik.Snapshot) *store.SyncResult {
 			continue
 		}
 		res.Middlewares = append(res.Middlewares, &store.DiscoveredMiddleware{
-			ServerID: sv.ID, Name: qualify(m.Name, m.Provider), Type: m.Type, Config: m.Config,
+			ServerID: sv.ID, Protocol: cmp.Or(m.Protocol, store.ProtoHTTP), Name: qualify(m.Name, m.Provider), Type: m.Type, Config: m.Config,
 		})
 	}
 	return res

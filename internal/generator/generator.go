@@ -33,11 +33,16 @@ type Input struct {
 	Routes      []*store.Route
 	Discovered  []*store.DiscoveredMiddleware
 	Middlewares []*store.Middleware
+	// EntryPoints of the LB Traefik (from its static config). Empty when unknown: TCP and UDP
+	// routes then assume the LB has entry points named like the app ones.
+	EntryPoints []store.EntryPoint
 }
 
 const (
 	redirectMwName  = "tcm-redirect-https"
 	skipVerifyTrans = "tcm-skipverify"
+	// noopService is Traefik's built-in service for routers that only redirect.
+	noopService = "noop@internal"
 )
 
 // pathMutating middlewares change the request path. Copying them to the LB would break the
@@ -56,7 +61,7 @@ type generator struct {
 	custom   map[string]*store.Middleware
 	cfg      *Config
 	res      *Result
-	names    map[string]bool // used router names
+	names    map[string]bool // used router names, keyed "protocol/name"
 	copied   map[string]string
 	certKeys map[string]bool
 }
@@ -68,10 +73,14 @@ func Generate(ctx context.Context, in *Input, certs CertSource) *Result {
 		ctx:   ctx,
 		in:    in,
 		certs: certs,
-		cfg: &Config{HTTP: &HTTP{
-			Routers: map[string]*Router{}, Services: map[string]*Service{},
-			Middlewares: map[string]map[string]any{}, ServersTransports: map[string]*ServersTransport{},
-		}},
+		cfg: &Config{
+			HTTP: &HTTP{
+				Routers: map[string]*Router{}, Services: map[string]*Service{},
+				Middlewares: map[string]map[string]any{}, ServersTransports: map[string]*ServersTransport{},
+			},
+			TCP: &TCP{Routers: map[string]*TCPRouter{}, Services: map[string]*TCPService{}, Middlewares: map[string]map[string]any{}},
+			UDP: &UDP{Routers: map[string]*UDPRouter{}, Services: map[string]*UDPService{}},
+		},
 		res:      &Result{Plans: map[int64]RoutePlan{}, Warnings: []Warning{}},
 		servers:  map[int64]*store.Server{},
 		disc:     map[int64]map[string]*store.DiscoveredMiddleware{},
@@ -87,7 +96,7 @@ func Generate(ctx context.Context, in *Input, certs CertSource) *Result {
 		if g.disc[m.ServerID] == nil {
 			g.disc[m.ServerID] = map[string]*store.DiscoveredMiddleware{}
 		}
-		g.disc[m.ServerID][m.Name] = m
+		g.disc[m.ServerID][mwKey(m.Protocol, m.Name)] = m
 	}
 	for _, m := range in.Middlewares {
 		g.custom[m.Name] = m
@@ -98,6 +107,11 @@ func Generate(ctx context.Context, in *Input, certs CertSource) *Result {
 }
 
 func (g *generator) prefix() string { return g.in.Settings.RouterPrefix }
+
+// mwKey identifies a discovered middleware: HTTP and TCP middlewares are separate namespaces.
+func mwKey(protocol, name string) string { return cmp.Or(protocol, store.ProtoHTTP) + "/" + name }
+
+func protocolOf(r *store.Route) string { return cmp.Or(r.Protocol, store.ProtoHTTP) }
 
 func (g *generator) warn(routeID int64, sev, format string, args ...any) {
 	g.res.Warnings = append(g.res.Warnings, Warning{RouteID: routeID, Severity: sev, Message: fmt.Sprintf(format, args...)})
@@ -131,7 +145,11 @@ func (g *generator) run() {
 	hostOwners := map[string][]claim{}
 
 	for _, r := range routes {
-		plan := RoutePlan{Rule: r.EffectiveRule(), Routers: []string{}, Upstreams: []string{}, Middlewares: []MiddlewarePlan{}}
+		proto := protocolOf(r)
+		plan := RoutePlan{Protocol: proto, Rule: r.EffectiveRule(), Routers: []string{}, Upstreams: []string{}, Middlewares: []MiddlewarePlan{}}
+		if proto == store.ProtoUDP {
+			plan.Rule = ""
+		}
 		plan.Hosts = ExtractHosts(plan.Rule)
 		var sv *store.Server
 		if r.ServerID != nil {
@@ -146,8 +164,15 @@ func (g *generator) run() {
 			plan.Reason = "server not found"
 		case r.Source == store.SourceDiscovered && !sv.Enabled:
 			plan.Reason = "server disabled"
-		case strings.TrimSpace(plan.Rule) == "":
+		case proto != store.ProtoUDP && strings.TrimSpace(plan.Rule) == "":
 			plan.Reason = "empty rule"
+		}
+		if plan.Reason == "" && proto != store.ProtoHTTP {
+			eps, err := g.lbEntryPoints(r, sv)
+			if err != nil {
+				plan.Reason = err.Error()
+			}
+			plan.EntryPoints = eps
 		}
 		if plan.Reason != "" {
 			g.res.Plans[r.ID] = plan
@@ -156,18 +181,35 @@ func (g *generator) run() {
 
 		// The same rule coming from another server (or a manual route) would make two LB
 		// routers fight for the same requests: the older route wins, this one is held back.
+		// TCP rules only compete on the same entry points; UDP has no rules at all.
 		me := g.claimOf(r, sv)
 		norm := NormalizeRule(plan.Rule)
+		what := "the same rule " + plan.Rule
+		switch proto {
+		case store.ProtoTCP:
+			norm = "tcp|" + strings.Join(plan.EntryPoints, ",") + "|" + norm
+			what += " on entry point " + strings.Join(plan.EntryPoints, ", ")
+		case store.ProtoUDP:
+			norm = "udp|" + strings.Join(plan.EntryPoints, ",")
+			what = "UDP on entry point " + strings.Join(plan.EntryPoints, ", ")
+		}
 		if owner, ok := ruleOwner[norm]; ok && owner.source != me.source {
-			plan.Reason = fmt.Sprintf("duplicate: route #%d (%s) already publishes the same rule", owner.id, owner.label)
+			plan.Reason = fmt.Sprintf("duplicate: route #%d (%s) already publishes %s", owner.id, owner.label, what)
 			plan.DuplicateOf = owner.id
-			g.warn(r.ID, SevWarn, "%s is not published: route #%d (%s) already publishes the same rule %s; disable one of them",
-				me.label, owner.id, owner.label, plan.Rule)
+			g.warn(r.ID, SevWarn, "%s is not published: route #%d (%s) already publishes %s; disable one of them",
+				me.label, owner.id, owner.label, what)
 			g.res.Plans[r.ID] = plan
 			continue
 		}
 
-		g.emitRoute(r, sv, &plan)
+		switch proto {
+		case store.ProtoTCP:
+			g.emitTCP(r, sv, &plan)
+		case store.ProtoUDP:
+			g.emitUDP(r, sv, &plan)
+		default:
+			g.emitRoute(r, sv, &plan)
+		}
 		g.res.Plans[r.ID] = plan
 		if !plan.Published {
 			continue
@@ -190,11 +232,21 @@ func (g *generator) run() {
 	if len(g.cfg.HTTP.Routers) == 0 {
 		g.cfg.HTTP = nil
 	}
+	if len(g.cfg.TCP.Routers) == 0 {
+		g.cfg.TCP = nil
+	}
+	if len(g.cfg.UDP.Routers) == 0 {
+		g.cfg.UDP = nil
+	}
 }
 
 func (g *generator) emitRoute(r *store.Route, sv *store.Server, plan *RoutePlan) {
 	set := g.in.Settings
 	base := g.routerName(r, sv)
+	if r.TLSMode == store.ModePassthrough {
+		g.emitPassthrough(r, sv, plan, base)
+		return
+	}
 
 	// Upstreams.
 	ups, skipVerify, err := g.upstreams(r, sv)
@@ -276,6 +328,7 @@ func Sanitize(s string) string {
 	return strings.Trim(s, "-")
 }
 
+// routerName returns a unique LB router (and service) name in the route's protocol namespace.
 func (g *generator) routerName(r *store.Route, sv *store.Server) string {
 	var n string
 	if r.Source == store.SourceManual {
@@ -287,18 +340,21 @@ func (g *generator) routerName(r *store.Route, sv *store.Server) string {
 			n += "-" + Sanitize(provider)
 		}
 	}
-	return g.unique(n)
+	return g.uniqueIn(protocolOf(r), n)
 }
 
-func (g *generator) unique(n string) string {
-	if !g.names[n] {
-		g.names[n] = true
-		return n
-	}
-	for i := 2; ; i++ {
-		c := n + "-" + strconv.Itoa(i)
-		if !g.names[c] {
-			g.names[c] = true
+// unique reserves an HTTP router name.
+func (g *generator) unique(n string) string { return g.uniqueIn(store.ProtoHTTP, n) }
+
+// uniqueIn reserves a name in a protocol namespace, adding -2, -3... on collisions.
+func (g *generator) uniqueIn(protocol, n string) string {
+	for i := 1; ; i++ {
+		c := n
+		if i > 1 {
+			c = n + "-" + strconv.Itoa(i)
+		}
+		if !g.names[protocol+"/"+c] {
+			g.names[protocol+"/"+c] = true
 			return c
 		}
 	}
@@ -334,14 +390,33 @@ func (g *generator) upstreams(r *store.Route, sv *store.Server) ([]string, bool,
 	return []string{u}, strings.HasPrefix(u, "https://") && !sv.UpstreamVerify, nil
 }
 
-// ServerUpstream computes the URL of the app Traefik for a discovered route.
-func ServerUpstream(sv *store.Server, r *store.Route) string {
-	host := sv.UpstreamHost
-	if host == "" {
-		if u, err := url.Parse(sv.APIURL); err == nil {
-			host = u.Hostname()
+// UpstreamHost is the host the LB forwards to for a server: the configured upstream host, else
+// the host of its API URL.
+func UpstreamHost(sv *store.Server) string {
+	if sv.UpstreamHost != "" {
+		return sv.UpstreamHost
+	}
+	if u, err := url.Parse(sv.APIURL); err == nil {
+		return u.Hostname()
+	}
+	return ""
+}
+
+// appPort is the port of the first app entry point of eps that the server reported (0 if none).
+func appPort(sv *store.Server, eps []string) int {
+	for _, name := range eps {
+		for _, ep := range sv.EntryPoints {
+			if ep.Name == name && ep.Port > 0 {
+				return ep.Port
+			}
 		}
 	}
+	return 0
+}
+
+// ServerUpstream computes the URL of the app Traefik for a discovered route.
+func ServerUpstream(sv *store.Server, r *store.Route) string {
+	host := UpstreamHost(sv)
 	if sv.UpstreamMode == store.UpstreamFixed {
 		scheme := cmp.Or(sv.UpstreamScheme, "http")
 		port := sv.UpstreamPort
@@ -354,18 +429,7 @@ func ServerUpstream(sv *store.Server, r *store.Route) string {
 	if r.AppTLS != nil {
 		scheme = "https"
 	}
-	port := 0
-	for _, epName := range r.AppEntryPoints {
-		for _, ep := range sv.EntryPoints {
-			if ep.Name == epName && ep.Port > 0 {
-				port = ep.Port
-				break
-			}
-		}
-		if port > 0 {
-			break
-		}
-	}
+	port := appPort(sv, r.AppEntryPoints)
 	if port == 0 {
 		port = defaultPort(scheme)
 	}
@@ -498,13 +562,14 @@ var (
 	quoted      = regexp.MustCompile("`([^`]*)`|\"([^\"]*)\"")
 )
 
-// ExtractHosts returns the literal host names used in Host() matchers of a rule.
+// ExtractHosts returns the literal host names used in Host() and HostSNI() matchers of a rule
+// (the HostSNI catch-all "*" excluded).
 func ExtractHosts(rule string) []string {
 	var out []string
 	for _, m := range hostMatcher.FindAllStringSubmatch(rule, -1) {
 		for _, q := range quoted.FindAllStringSubmatch(m[1], -1) {
 			h := strings.ToLower(strings.TrimSpace(q[1] + q[2]))
-			if h != "" && !slices.Contains(out, h) {
+			if h != "" && h != "*" && !slices.Contains(out, h) {
 				out = append(out, h)
 			}
 		}
@@ -515,8 +580,11 @@ func ExtractHosts(rule string) []string {
 
 // --- middlewares -----------------------------------------------------------------------
 
+// routeMiddlewares resolves the middlewares of an HTTP or TCP route. Global middlewares are
+// HTTP middlewares and do not apply to TCP routes.
 func (g *generator) routeMiddlewares(r *store.Route, sv *store.Server, plan *RoutePlan) []string {
 	set := g.in.Settings
+	proto := protocolOf(r)
 	var out []string
 	add := func(name string) {
 		if name != "" && !slices.Contains(out, name) {
@@ -525,8 +593,11 @@ func (g *generator) routeMiddlewares(r *store.Route, sv *store.Server, plan *Rou
 	}
 
 	for _, m := range set.GlobalMiddlewares {
+		if proto != store.ProtoHTTP {
+			break
+		}
 		mp := MiddlewarePlan{Name: m, Origin: "global"}
-		mp.LBName, mp.Status, mp.Note = g.resolveRef(m)
+		mp.LBName, mp.Status, mp.Note = g.resolveRef(m, proto)
 		if mp.Status == "applied" {
 			add(mp.LBName)
 		} else {
@@ -546,7 +617,7 @@ func (g *generator) routeMiddlewares(r *store.Route, sv *store.Server, plan *Rou
 		case slices.Contains(r.MwDisabled, m):
 			mp.Status, mp.Note = "disabled", "disabled for this route"
 		default:
-			mp.LBName, mp.Status, mp.Note = g.copyMiddleware(sv, m, 0)
+			mp.LBName, mp.Status, mp.Note = g.copyMiddleware(sv, proto, m, 0)
 			if mp.Status == "applied" {
 				add(mp.LBName)
 			}
@@ -556,7 +627,7 @@ func (g *generator) routeMiddlewares(r *store.Route, sv *store.Server, plan *Rou
 
 	for _, m := range r.MwExtra {
 		mp := MiddlewarePlan{Name: m, Origin: "extra"}
-		mp.LBName, mp.Status, mp.Note = g.resolveRef(m)
+		mp.LBName, mp.Status, mp.Note = g.resolveRef(m, proto)
 		if mp.Status == "applied" {
 			add(mp.LBName)
 		} else {
@@ -568,10 +639,13 @@ func (g *generator) routeMiddlewares(r *store.Route, sv *store.Server, plan *Rou
 }
 
 // resolveRef resolves a user reference: "name@provider" is passed through as an LB-side
-// middleware from another provider; a bare name must be a TCM-managed middleware.
-func (g *generator) resolveRef(ref string) (lbName, status, note string) {
+// middleware from another provider; a bare name must be a TCM-managed (HTTP) middleware.
+func (g *generator) resolveRef(ref, proto string) (lbName, status, note string) {
 	if strings.Contains(ref, "@") {
 		return ref, "applied", "external LB middleware"
+	}
+	if proto != store.ProtoHTTP {
+		return "", "skipped", "TCM middlewares are HTTP middlewares; reference a TCP middleware as name@provider"
 	}
 	m, ok := g.custom[ref]
 	if !ok {
@@ -584,19 +658,19 @@ func (g *generator) resolveRef(ref string) (lbName, status, note string) {
 	return name, "applied", ""
 }
 
-// copyMiddleware copies an app middleware definition to the LB under a namespaced name.
-func (g *generator) copyMiddleware(sv *store.Server, qualified string, depth int) (lbName, status, note string) {
+// copyMiddleware copies an app middleware definition (HTTP or TCP) to the LB under a namespaced name.
+func (g *generator) copyMiddleware(sv *store.Server, proto, qualified string, depth int) (lbName, status, note string) {
 	if sv == nil {
 		return "", "missing", "server not found"
 	}
 	if depth > 8 {
 		return "", "skipped", "chain is nested too deeply"
 	}
-	key := strconv.FormatInt(sv.ID, 10) + "/" + qualified
+	key := strconv.FormatInt(sv.ID, 10) + "/" + mwKey(proto, qualified)
 	if n, ok := g.copied[key]; ok {
 		return n, "applied", ""
 	}
-	d := g.disc[sv.ID][qualified]
+	d := g.disc[sv.ID][mwKey(proto, qualified)]
 	if d == nil {
 		if strings.HasSuffix(qualified, "@internal") {
 			return "", "skipped", "Traefik internal middleware"
@@ -622,7 +696,7 @@ func (g *generator) copyMiddleware(sv *store.Server, qualified string, depth int
 				if !strings.Contains(ref, "@") && provider != "" {
 					ref += "@" + provider
 				}
-				n, st, _ := g.copyMiddleware(sv, ref, depth+1)
+				n, st, _ := g.copyMiddleware(sv, proto, ref, depth+1)
 				if st == "applied" {
 					members = append(members, n)
 				}
@@ -653,7 +727,11 @@ func (g *generator) copyMiddleware(sv *store.Server, qualified string, depth int
 		name += "-" + Sanitize(provider)
 	}
 	g.copied[key] = name
-	g.cfg.HTTP.Middlewares[name] = map[string]any{d.Type: cfg}
+	if proto == store.ProtoTCP {
+		g.cfg.TCP.Middlewares[name] = map[string]any{d.Type: cfg}
+	} else {
+		g.cfg.HTTP.Middlewares[name] = map[string]any{d.Type: cfg}
+	}
 	return name, "applied", note
 }
 
