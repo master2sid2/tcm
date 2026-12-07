@@ -9,6 +9,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Prefix of the versioned JSON API. */
+export const API_BASE = '/api/v1';
+
 let onUnauthorized = () => {};
 
 /** Registers the callback invoked when the session is no longer valid. */
@@ -23,7 +26,7 @@ async function request(method, path, body) {
     opts.headers['Content-Type'] = 'application/json';
     opts.body = JSON.stringify(body);
   }
-  const res = await fetch('/api' + path, opts);
+  const res = await fetch(API_BASE + path, opts);
   if (res.status === 204 || res.status === 202) return null;
   let data = null;
   try {
@@ -42,5 +45,6 @@ export const api = {
   get: (p) => request('GET', p),
   post: (p, b = {}) => request('POST', p, b),
   put: (p, b = {}) => request('PUT', p, b),
+  patch: (p, b = {}) => request('PATCH', p, b),
   del: (p) => request('DELETE', p),
 };

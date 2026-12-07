@@ -63,6 +63,11 @@ func (s *Store) GetRoute(ctx context.Context, id int64) (*Route, error) {
 	return scanRoute(s.db.QueryRowContext(ctx, `SELECT `+routeCols+` FROM routes WHERE id = ?`, id))
 }
 
+// GetManualRouteByName returns a manual route by name.
+func (s *Store) GetManualRouteByName(ctx context.Context, name string) (*Route, error) {
+	return scanRoute(s.db.QueryRowContext(ctx, `SELECT `+routeCols+` FROM routes WHERE source = ? AND name = ?`, SourceManual, name))
+}
+
 // CreateManualRoute inserts a manual route.
 func (s *Store) CreateManualRoute(ctx context.Context, r *Route) error {
 	t := now()
@@ -160,6 +165,11 @@ func (s *Store) ListMiddlewares(ctx context.Context) ([]*Middleware, error) {
 // GetMiddleware returns a middleware by ID.
 func (s *Store) GetMiddleware(ctx context.Context, id int64) (*Middleware, error) {
 	return scanMiddleware(s.db.QueryRowContext(ctx, `SELECT `+mwCols+` FROM middlewares WHERE id = ?`, id))
+}
+
+// GetMiddlewareByName returns a middleware by name.
+func (s *Store) GetMiddlewareByName(ctx context.Context, name string) (*Middleware, error) {
+	return scanMiddleware(s.db.QueryRowContext(ctx, `SELECT `+mwCols+` FROM middlewares WHERE name = ?`, name))
 }
 
 // CreateMiddleware inserts a middleware.

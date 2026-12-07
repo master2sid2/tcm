@@ -18,7 +18,7 @@ export function CertificatesPage() {
   };
 
   return html`<${PageHead} eyebrow=${t('certs.eyebrow')} title=${t('nav.certificates')}>
-      ${ca?.configured && html`<a class="btn" href="/api/ca/cert.pem" download="tcm-ca.pem"><${Icon} name="download" />${t('certs.downloadCa')}</a>`}
+      ${ca?.configured && html`<a class="btn" href="/api/v1/ca/cert.pem" download="tcm-ca.pem"><${Icon} name="download" />${t('certs.downloadCa')}</a>`}
       ${can('admin') && html`<${Button} kind=${ca?.configured ? '' : 'primary'} icon="key" onClick=${() => setSetup(true)}>${ca?.configured ? t('certs.replaceCa') : t('certs.setupCa')}<//>`}
     <//>
     <div class="content">

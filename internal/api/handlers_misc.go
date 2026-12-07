@@ -258,8 +258,13 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 
 var entryPointRe = mwNameRe
 
+// handleSaveSettings stores the settings. Absent fields keep their current value (PATCH-like).
 func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
-	var set store.Settings
+	set, err := s.st.GetSettings(r.Context())
+	if err != nil {
+		s.storeErr(w, err)
+		return
+	}
 	if !decode(w, r, &set) {
 		return
 	}
@@ -302,7 +307,7 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 		s.storeErr(w, err)
 		return
 	}
-	s.log.Info("settings saved", "by", userFrom(r.Context()).Username)
+	s.log.Info("settings saved", "by", actor(r.Context()))
 	writeJSON(w, http.StatusOK, set)
 }
 
@@ -316,7 +321,7 @@ func (s *Server) handleRotateProviderToken(w http.ResponseWriter, r *http.Reques
 		s.storeErr(w, err)
 		return
 	}
-	s.log.Warn("provider token rotated; update providers.http on the LB Traefik", "by", userFrom(r.Context()).Username)
+	s.log.Warn("provider token rotated; update providers.http on the LB Traefik", "by", actor(r.Context()))
 	writeJSON(w, http.StatusOK, map[string]string{"providerToken": tok})
 }
 
@@ -377,7 +382,7 @@ func (s *Server) handleCAGenerate(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	s.log.Warn("new CA generated; previously issued certificates were dropped", "by", userFrom(r.Context()).Username)
+	s.log.Warn("new CA generated; previously issued certificates were dropped", "by", actor(r.Context()))
 	s.handleCAInfo(w, r)
 }
 
@@ -393,7 +398,7 @@ func (s *Server) handleCAImport(w http.ResponseWriter, r *http.Request) {
 		validationErr(w, map[string]string{"certPem": err.Error()})
 		return
 	}
-	s.log.Warn("CA imported; previously issued certificates were dropped", "by", userFrom(r.Context()).Username)
+	s.log.Warn("CA imported; previously issued certificates were dropped", "by", actor(r.Context()))
 	s.handleCAInfo(w, r)
 }
 

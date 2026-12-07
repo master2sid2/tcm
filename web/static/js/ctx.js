@@ -10,7 +10,7 @@ let version = '';
 export const appVersion = () => version;
 export async function loadVersion() {
   try {
-    const res = await fetch('/api/version');
+    const res = await fetch('/api/v1/version');
     version = (await res.json()).version || '';
   } catch {
     version = '';

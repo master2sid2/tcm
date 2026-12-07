@@ -12,6 +12,7 @@ import { SettingsPage } from '/js/pages/settings.js';
 import { UsersPage } from '/js/pages/users.js';
 import { ConfigPage } from '/js/pages/config.js';
 import { AccountPage } from '/js/pages/account.js';
+import { ApiPage } from '/js/pages/api.js';
 
 // ---------- hash router ----------
 function parseHash() {
@@ -39,6 +40,7 @@ const PAGES = [
   { id: 'config', icon: 'code', label: 'nav.config', comp: ConfigPage, group: 'main' },
   { id: 'settings', icon: 'sliders', label: 'nav.settings', comp: SettingsPage, group: 'admin' },
   { id: 'users', icon: 'users', label: 'nav.users', comp: UsersPage, group: 'admin', role: 'admin' },
+  { id: 'api', icon: 'key', label: 'nav.api', comp: ApiPage, group: 'admin' },
   { id: 'account', icon: 'user', label: 'nav.account', comp: AccountPage, group: 'hidden' },
 ];
 

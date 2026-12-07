@@ -1,0 +1,750 @@
+openapi: 3.1.0
+info:
+  title: TCM API
+  version: dev # replaced with the running version
+  summary: Manage TCM (Traefik Config Manager) from scripts, Ansible, Terraform and agents.
+  description: |
+    All paths are relative to `/api/v1`.
+
+    **Authentication.** Create an API token in the UI (*API* page) and send it as
+    `Authorization: Bearer tcm_…`. A token acts as its owner, limited to the token role
+    (`viewer` < `editor` < `admin`). Requests made with a token need no CSRF header.
+    The browser UI uses a session cookie plus the `X-TCM-CSRF: 1` header instead.
+    Password and token management are available to browser sessions only.
+
+    **Addressing.** Servers, manual routes, LB middlewares and users can be addressed by
+    numeric ID or by name: `/servers/app-01` and `/servers/3` are the same server.
+    Names therefore cannot be plain numbers. Discovered routes are addressed by ID; find
+    them with `GET /routes?server=…&name=…`.
+
+    **Idempotent writes.** `PUT` (and its alias `PATCH`) on a name creates the object when it
+    does not exist (`201`) and updates it otherwise (`200`). Fields absent from the body keep
+    their current value, or the default on create; fields that are present, including lists
+    and maps, replace the stored value. Sending the same body twice changes nothing.
+
+    **Errors** are JSON objects `{error, code, details?}`. `422 validation` carries
+    field → message pairs in `details`.
+  license:
+    name: MIT
+servers:
+  - url: /api/v1
+security:
+  - token: []
+  - session: []
+tags:
+  - name: system
+  - name: servers
+    description: App servers (the Traefik instances TCM polls).
+  - name: routes
+    description: Routes published on the LB, discovered from app servers or added manually.
+  - name: middlewares
+    description: Middlewares defined on the LB by TCM, and those discovered on app servers.
+  - name: settings
+  - name: certificates
+    description: Private CA and the leaf certificates issued from it.
+  - name: users
+  - name: tokens
+    description: API tokens. Browser session only.
+
+paths:
+  /version:
+    get:
+      tags: [system]
+      summary: Application version
+      security: []
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { version: { type: string } } } } } }
+  /openapi.json:
+    get:
+      tags: [system]
+      summary: This document
+      security: []
+      responses:
+        '200': { description: OpenAPI 3.1 document }
+  /auth/me:
+    get:
+      tags: [system]
+      summary: The authenticated user (with the effective role of the token)
+      responses:
+        '200': { $ref: '#/components/responses/User' }
+        '401': { $ref: '#/components/responses/Error' }
+  /overview:
+    get:
+      tags: [system]
+      summary: Counters, server health, warnings and the last LB pull
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+  /system:
+    get:
+      tags: [system]
+      summary: Runtime information (paths, environment-provided values)
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+  /config:
+    get:
+      tags: [system]
+      summary: Preview of the generated LB configuration (private keys redacted)
+      parameters:
+        - { name: format, in: query, schema: { type: string, enum: [json, yaml], default: json } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  text: { type: string }
+                  warnings: { type: array, items: { $ref: '#/components/schemas/Warning' } }
+  /sync:
+    post:
+      tags: [servers]
+      summary: Poll all enabled servers now (asynchronous)
+      responses:
+        '202': { description: Accepted }
+
+  /servers:
+    get:
+      tags: [servers]
+      summary: List servers
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Server' } } } } }
+    post:
+      tags: [servers]
+      summary: Create a server
+      requestBody: { $ref: '#/components/requestBodies/ServerInput' }
+      responses:
+        '201': { $ref: '#/components/responses/Server' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /servers/test:
+    post:
+      tags: [servers]
+      summary: Test a server definition without saving it
+      description: Connects to the API and previews which routers would be imported and why others are not.
+      requestBody: { $ref: '#/components/requestBodies/ServerInput' }
+      responses:
+        '200': { description: Result (also when the connection failed, see `ok`), content: { application/json: { schema: { type: object } } } }
+  /servers/{ref}:
+    parameters: [{ $ref: '#/components/parameters/ref' }]
+    get:
+      tags: [servers]
+      summary: Get a server
+      responses:
+        '200': { $ref: '#/components/responses/Server' }
+        '404': { $ref: '#/components/responses/Error' }
+    put:
+      tags: [servers]
+      summary: Create or update a server
+      description: Creates the server when `ref` is a name that does not exist. A Traefik instance that is already added (same process reached through another address) is refused with `409 duplicate_server`.
+      requestBody: { $ref: '#/components/requestBodies/ServerInput' }
+      responses:
+        '200': { $ref: '#/components/responses/Server' }
+        '201': { $ref: '#/components/responses/Server' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+    patch:
+      tags: [servers]
+      summary: Alias of PUT
+      requestBody: { $ref: '#/components/requestBodies/ServerInput' }
+      responses:
+        '200': { $ref: '#/components/responses/Server' }
+        '201': { $ref: '#/components/responses/Server' }
+    delete:
+      tags: [servers]
+      summary: Delete a server and its discovered routes
+      responses:
+        '204': { description: Deleted }
+        '404': { $ref: '#/components/responses/Error' }
+  /servers/{ref}/sync:
+    parameters: [{ $ref: '#/components/parameters/ref' }]
+    post:
+      tags: [servers]
+      summary: Poll one server now
+      responses:
+        '200': { description: Sync statistics, content: { application/json: { schema: { type: object } } } }
+        '502': { $ref: '#/components/responses/Error' }
+
+  /routes:
+    get:
+      tags: [routes]
+      summary: List routes with their effective plans
+      parameters:
+        - { name: server, in: query, description: Server name or ID, schema: { type: string } }
+        - { name: source, in: query, schema: { type: string, enum: [discovered, manual] } }
+        - { name: name, in: query, description: 'Manual route name, or app router name with or without `@provider`', schema: { type: string } }
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  routes: { type: array, items: { $ref: '#/components/schemas/Route' } }
+                  plans: { type: object, description: Route ID → plan, additionalProperties: { $ref: '#/components/schemas/RoutePlan' } }
+                  warnings: { type: array, items: { $ref: '#/components/schemas/Warning' } }
+    post:
+      tags: [routes]
+      summary: Create a manual route
+      requestBody: { $ref: '#/components/requestBodies/RouteInput' }
+      responses:
+        '201': { $ref: '#/components/responses/Route' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /routes/bulk:
+    post:
+      tags: [routes]
+      summary: Enable or disable several routes
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [ids, enabled]
+              properties:
+                ids: { type: array, items: { type: integer } }
+                enabled: { type: boolean }
+      responses:
+        '204': { description: Done }
+  /routes/purge-missing:
+    post:
+      tags: [routes]
+      summary: Delete discovered routes whose app router is gone
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { deleted: { type: integer } } } } } }
+  /routes/{ref}:
+    parameters:
+      - name: ref
+        in: path
+        required: true
+        description: Route ID, or the name of a manual route
+        schema: { type: string }
+    get:
+      tags: [routes]
+      summary: Get a route with its plan and warnings
+      responses:
+        '200':
+          description: The route, plus its effective plan and warnings
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - $ref: '#/components/schemas/Route'
+                  - type: object
+                    properties:
+                      plan: { $ref: '#/components/schemas/RoutePlan' }
+                      warnings: { type: array, items: { $ref: '#/components/schemas/Warning' } }
+        '404': { $ref: '#/components/responses/Error' }
+    put:
+      tags: [routes]
+      summary: Create or update a route
+      description: |
+        By ID: updates any route. For discovered routes only the LB overrides apply
+        (`enabled`, `ruleOverride`, TLS, certificate, redirect, middlewares, `upstreams`, `passHostHeader`, `notes`).
+        By name: updates the manual route, or creates it.
+      requestBody: { $ref: '#/components/requestBodies/RouteInput' }
+      responses:
+        '200': { $ref: '#/components/responses/Route' }
+        '201': { $ref: '#/components/responses/Route' }
+        '422': { $ref: '#/components/responses/Error' }
+    patch:
+      tags: [routes]
+      summary: Alias of PUT
+      requestBody: { $ref: '#/components/requestBodies/RouteInput' }
+      responses:
+        '200': { $ref: '#/components/responses/Route' }
+        '201': { $ref: '#/components/responses/Route' }
+    delete:
+      tags: [routes]
+      summary: Delete a manual route, or a discovered route that is missing
+      responses:
+        '204': { description: Deleted }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
+
+  /middlewares:
+    get:
+      tags: [middlewares]
+      summary: List LB middlewares and the middlewares discovered on app servers
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  custom: { type: array, items: { $ref: '#/components/schemas/Middleware' } }
+                  discovered: { type: array, items: { $ref: '#/components/schemas/DiscoveredMiddleware' } }
+    post:
+      tags: [middlewares]
+      summary: Create an LB middleware
+      requestBody: { $ref: '#/components/requestBodies/MiddlewareInput' }
+      responses:
+        '201': { $ref: '#/components/responses/Middleware' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /middlewares/{ref}:
+    parameters: [{ $ref: '#/components/parameters/ref' }]
+    get:
+      tags: [middlewares]
+      summary: Get an LB middleware
+      responses:
+        '200': { $ref: '#/components/responses/Middleware' }
+        '404': { $ref: '#/components/responses/Error' }
+    put:
+      tags: [middlewares]
+      summary: Create or update an LB middleware
+      requestBody: { $ref: '#/components/requestBodies/MiddlewareInput' }
+      responses:
+        '200': { $ref: '#/components/responses/Middleware' }
+        '201': { $ref: '#/components/responses/Middleware' }
+        '422': { $ref: '#/components/responses/Error' }
+    patch:
+      tags: [middlewares]
+      summary: Alias of PUT
+      requestBody: { $ref: '#/components/requestBodies/MiddlewareInput' }
+      responses:
+        '200': { $ref: '#/components/responses/Middleware' }
+        '201': { $ref: '#/components/responses/Middleware' }
+    delete:
+      tags: [middlewares]
+      summary: Delete an LB middleware
+      responses:
+        '204': { description: Deleted }
+        '404': { $ref: '#/components/responses/Error' }
+
+  /settings:
+    get:
+      tags: [settings]
+      summary: Settings, detected static configuration and (for admins) the provider token
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  settings: { $ref: '#/components/schemas/Settings' }
+                  static: { type: [object, 'null'], description: What was detected in the LB static config }
+                  effectiveResolvers: { type: array, items: { type: string } }
+                  providerPath: { type: string }
+                  providerToken: { type: string, description: Admins only }
+                  providerTokenFixed: { type: boolean }
+    put:
+      tags: [settings]
+      summary: Update settings (admin)
+      description: Absent fields keep their current value.
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/Settings' } } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { $ref: '#/components/schemas/Settings' } } } }
+        '422': { $ref: '#/components/responses/Error' }
+    patch:
+      tags: [settings]
+      summary: Alias of PUT
+      requestBody:
+        required: true
+        content: { application/json: { schema: { $ref: '#/components/schemas/Settings' } } }
+      responses:
+        '200': { description: OK }
+  /settings/provider-token:
+    post:
+      tags: [settings]
+      summary: Rotate the provider token (admin)
+      description: The LB Traefik must be updated with the new token. Refused with `409` when the token is fixed by configuration.
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object, properties: { providerToken: { type: string } } } } } }
+        '409': { $ref: '#/components/responses/Error' }
+
+  /ca:
+    get:
+      tags: [certificates]
+      summary: Private CA information
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+  /ca/cert.pem:
+    get:
+      tags: [certificates]
+      summary: Download the CA certificate (PEM)
+      responses:
+        '200': { description: PEM, content: { application/x-pem-file: { schema: { type: string } } } }
+        '404': { $ref: '#/components/responses/Error' }
+  /ca/generate:
+    post:
+      tags: [certificates]
+      summary: Generate a new CA (admin). Issued certificates are dropped.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                commonName: { type: string }
+                years: { type: integer, minimum: 1, maximum: 30, default: 10 }
+      responses:
+        '200': { description: CA information }
+  /ca/import:
+    post:
+      tags: [certificates]
+      summary: Import an existing CA (admin). Issued certificates are dropped.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [certPem, keyPem]
+              properties:
+                certPem: { type: string }
+                keyPem: { type: string, description: Unencrypted PEM private key }
+      responses:
+        '200': { description: CA information }
+        '422': { $ref: '#/components/responses/Error' }
+  /certs:
+    get:
+      tags: [certificates]
+      summary: Certificates issued from the CA
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { type: object } } } } }
+  /certs/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    delete:
+      tags: [certificates]
+      summary: Delete an issued certificate (it is re-issued on the next generation if still needed)
+      responses:
+        '204': { description: Deleted }
+
+  /users:
+    get:
+      tags: [users]
+      summary: List users (admin)
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/User' } } } } }
+    post:
+      tags: [users]
+      summary: Create a user (admin)
+      requestBody: { $ref: '#/components/requestBodies/UserInput' }
+      responses:
+        '201': { $ref: '#/components/responses/User' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+  /users/{ref}:
+    parameters:
+      - name: ref
+        in: path
+        required: true
+        description: User ID or username
+        schema: { type: string }
+    get:
+      tags: [users]
+      summary: Get a user (admin)
+      responses:
+        '200': { $ref: '#/components/responses/User' }
+        '404': { $ref: '#/components/responses/Error' }
+    put:
+      tags: [users]
+      summary: Create or update a user (admin)
+      description: Creating requires `password`. On update an empty password keeps the current one; a new password or disabling signs the user out. The last active admin cannot be demoted or disabled.
+      requestBody: { $ref: '#/components/requestBodies/UserInput' }
+      responses:
+        '200': { $ref: '#/components/responses/User' }
+        '201': { $ref: '#/components/responses/User' }
+        '409': { $ref: '#/components/responses/Error' }
+        '422': { $ref: '#/components/responses/Error' }
+    patch:
+      tags: [users]
+      summary: Alias of PUT
+      requestBody: { $ref: '#/components/requestBodies/UserInput' }
+      responses:
+        '200': { $ref: '#/components/responses/User' }
+        '201': { $ref: '#/components/responses/User' }
+    delete:
+      tags: [users]
+      summary: Delete a user (admin); their tokens are revoked
+      responses:
+        '204': { description: Deleted }
+        '409': { $ref: '#/components/responses/Error' }
+
+  /tokens:
+    get:
+      tags: [tokens]
+      summary: "List your API tokens (admins: `?all=1` for everybody's)"
+      security: [{ session: [] }]
+      parameters:
+        - { name: all, in: query, schema: { type: string, enum: ['1'] } }
+      responses:
+        '200': { description: OK, content: { application/json: { schema: { type: array, items: { $ref: '#/components/schemas/Token' } } } } }
+    post:
+      tags: [tokens]
+      summary: Create an API token
+      security: [{ session: [] }]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string, maxLength: 64 }
+                role: { $ref: '#/components/schemas/Role' }
+                expiresInDays: { type: integer, minimum: 0, maximum: 3650, description: 0 = never expires }
+      responses:
+        '201':
+          description: Created. The secret is shown only once.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  token: { $ref: '#/components/schemas/Token' }
+                  secret: { type: string, example: tcm_Wq3…, description: 'Send as `Authorization: Bearer <secret>`' }
+        '422': { $ref: '#/components/responses/Error' }
+  /tokens/{id}:
+    parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
+    delete:
+      tags: [tokens]
+      summary: 'Revoke a token (yours; admins: any)'
+      security: [{ session: [] }]
+      responses:
+        '204': { description: Revoked }
+        '404': { $ref: '#/components/responses/Error' }
+
+components:
+  securitySchemes:
+    token:
+      type: http
+      scheme: bearer
+      description: 'API token created in the UI: `Authorization: Bearer tcm_…`'
+    session:
+      type: apiKey
+      in: cookie
+      name: tcm_session
+      description: 'Browser session; state-changing requests also need the header `X-TCM-CSRF: 1`.'
+  parameters:
+    ref:
+      name: ref
+      in: path
+      required: true
+      description: Numeric ID or name
+      schema: { type: string }
+  requestBodies:
+    ServerInput:
+      required: true
+      content: { application/json: { schema: { $ref: '#/components/schemas/ServerInput' } } }
+    RouteInput:
+      required: true
+      content: { application/json: { schema: { $ref: '#/components/schemas/RouteInput' } } }
+    MiddlewareInput:
+      required: true
+      content: { application/json: { schema: { $ref: '#/components/schemas/MiddlewareInput' } } }
+    UserInput:
+      required: true
+      content: { application/json: { schema: { $ref: '#/components/schemas/UserInput' } } }
+  responses:
+    Error:
+      description: Error
+      content: { application/json: { schema: { $ref: '#/components/schemas/Error' } } }
+    Server:
+      description: The server
+      content: { application/json: { schema: { $ref: '#/components/schemas/Server' } } }
+    Route:
+      description: The route
+      content: { application/json: { schema: { $ref: '#/components/schemas/Route' } } }
+    Middleware:
+      description: The middleware
+      content: { application/json: { schema: { $ref: '#/components/schemas/Middleware' } } }
+    User:
+      description: The user
+      content: { application/json: { schema: { $ref: '#/components/schemas/User' } } }
+  schemas:
+    Error:
+      type: object
+      required: [error, code]
+      properties:
+        error: { type: string, description: Human-readable message }
+        code: { type: string, examples: [validation, not_found, conflict, duplicate_server, unauthorized, forbidden, session_required] }
+        details: { type: object, additionalProperties: { type: string } }
+    Role:
+      type: string
+      enum: [viewer, editor, admin]
+    Mode:
+      type: string
+      enum: [auto, 'on', 'off']
+    ServerInput:
+      type: object
+      properties:
+        name: { type: string, description: Unique, not a plain number }
+        apiUrl: { type: string, format: uri, examples: ['http://10.0.0.5:8080'] }
+        authType: { type: string, enum: [none, basic, bearer], default: none }
+        authUsername: { type: string }
+        authPassword: { type: string, writeOnly: true, description: Empty keeps the stored value }
+        authToken: { type: string, writeOnly: true, description: Empty keeps the stored value }
+        apiSkipVerify: { type: boolean, default: false }
+        upstreamHost: { type: string, description: Host the LB forwards to; empty = host of apiUrl }
+        upstreamMode: { type: string, enum: [auto, fixed], default: auto }
+        upstreamScheme: { type: string, enum: [http, https], default: http }
+        upstreamPort: { type: integer, description: Used in fixed mode; 0 = 80/443 }
+        upstreamVerify: { type: boolean, default: false, description: Verify the TLS certificate of https upstreams }
+        autoPublish: { type: boolean, default: true, description: Publish newly discovered routers immediately }
+        providers: { type: array, items: { type: string }, default: [docker], description: Provider allow-list; empty = all except internal }
+        exclude: { type: array, items: { type: string }, description: Router name globs to skip }
+        enabled: { type: boolean, default: true }
+        pollInterval: { type: integer, description: Seconds; 0 = global default }
+        notes: { type: string }
+    Server:
+      allOf:
+        - $ref: '#/components/schemas/ServerInput'
+        - type: object
+          properties:
+            id: { type: integer }
+            slug: { type: string }
+            authPasswordSet: { type: boolean }
+            authTokenSet: { type: boolean }
+            createdAt: { type: string, format: date-time }
+            updatedAt: { type: string, format: date-time }
+            lastSyncAt: { type: [string, 'null'], format: date-time }
+            lastOkAt: { type: [string, 'null'], format: date-time }
+            lastError: { type: string }
+            lastDurationMs: { type: integer }
+            traefikVersion: { type: string }
+            instanceId: { type: string }
+            entryPoints: { type: array, items: { type: object } }
+            routeCount: { type: integer }
+            publishedCount: { type: integer }
+            effectiveInterval: { type: integer }
+            nextSyncAt: { type: [string, 'null'], format: date-time }
+    RouteInput:
+      type: object
+      description: Fields marked *manual* apply to manual routes only.
+      properties:
+        name: { type: string, description: '*manual* — unique, 1-63 of [A-Za-z0-9_-], not a plain number' }
+        serverId: { type: [integer, 'null'], description: '*manual* — optional server the route belongs to' }
+        server: { type: string, description: '*manual* — server name, alternative to serverId' }
+        rule: { type: string, description: '*manual* — Traefik rule, e.g. Host(`nas.lan`)' }
+        priority: { type: integer, description: '*manual*' }
+        upstreams: { type: array, items: { type: string, format: uri }, description: 'Upstream URLs (required for manual routes; overrides the app server for discovered ones)' }
+        enabled: { type: boolean, default: true }
+        ruleOverride: { type: string, description: Discovered routes — replace the app rule on the LB }
+        tlsMode: { $ref: '#/components/schemas/Mode' }
+        certMode: { type: string, enum: [auto, resolver, ca, none], default: auto }
+        certResolver: { type: string, description: Required when certMode is resolver }
+        redirect: { $ref: '#/components/schemas/Mode' }
+        mwMode: { type: string, enum: [inherit, replace], description: 'inherit: app middlewares (minus mwDisabled) + mwExtra; replace: mwExtra only' }
+        mwDisabled: { type: array, items: { type: string } }
+        mwExtra: { type: array, items: { type: string }, description: 'TCM middleware names or name@provider' }
+        passHostHeader: { type: boolean, default: true }
+        notes: { type: string }
+    Route:
+      allOf:
+        - $ref: '#/components/schemas/RouteInput'
+        - type: object
+          properties:
+            id: { type: integer }
+            source: { type: string, enum: [discovered, manual] }
+            sourceName: { type: string, description: App router name (discovered) }
+            missing: { type: boolean }
+            appStatus: { type: string }
+            ruleSyntax: { type: string }
+            appEntryPoints: { type: array, items: { type: string } }
+            appTls: { type: [object, 'null'] }
+            appMiddlewares: { type: array, items: { type: string } }
+            appService: { type: string }
+            createdAt: { type: string, format: date-time }
+            updatedAt: { type: string, format: date-time }
+            lastSeenAt: { type: [string, 'null'], format: date-time }
+    RoutePlan:
+      type: object
+      properties:
+        published: { type: boolean }
+        reason: { type: string, description: Why the route is not published }
+        duplicateOf: { type: integer }
+        routers: { type: array, items: { type: string } }
+        rule: { type: string }
+        hosts: { type: array, items: { type: string } }
+        tls: { type: boolean }
+        certSource: { type: string }
+        certResolver: { type: string }
+        redirect: { type: boolean }
+        upstreams: { type: array, items: { type: string } }
+        middlewares: { type: array, items: { type: object } }
+    Warning:
+      type: object
+      properties:
+        routeId: { type: integer }
+        severity: { type: string, enum: [info, warn] }
+        message: { type: string }
+    MiddlewareInput:
+      type: object
+      properties:
+        name: { type: string, description: '1-63 of [A-Za-z0-9_-], not a plain number' }
+        type: { type: string, examples: [headers, basicAuth, ipAllowList, rateLimit] }
+        config: { type: object, description: The Traefik configuration of that middleware type }
+        description: { type: string }
+    Middleware:
+      allOf:
+        - $ref: '#/components/schemas/MiddlewareInput'
+        - type: object
+          properties:
+            id: { type: integer }
+            createdAt: { type: string, format: date-time }
+            updatedAt: { type: string, format: date-time }
+    DiscoveredMiddleware:
+      type: object
+      properties:
+        serverId: { type: integer }
+        name: { type: string }
+        type: { type: string }
+        config: { type: object }
+    Settings:
+      type: object
+      properties:
+        httpEntryPoint: { type: string, default: web }
+        httpsEntryPoint: { type: string, default: websecure }
+        resolvers: { type: array, items: { type: string } }
+        defaultResolver: { type: string }
+        resolverMap: { type: object, additionalProperties: { type: string }, description: App resolver → LB resolver }
+        defaultCertMode: { type: string, enum: [resolver, ca, none] }
+        redirectDefault: { type: boolean }
+        redirectPermanent: { type: boolean }
+        plainRoutesTls: { type: boolean }
+        copyMiddlewares: { type: boolean }
+        globalMiddlewares: { type: array, items: { type: string } }
+        pollInterval: { type: integer, description: 'Seconds; 0 = startup default' }
+        routerPrefix: { type: string }
+    UserInput:
+      type: object
+      properties:
+        username: { type: string, description: Cannot be changed after creation }
+        password: { type: string, writeOnly: true, minLength: 8, maxLength: 72 }
+        role: { $ref: '#/components/schemas/Role' }
+        disabled: { type: boolean }
+    User:
+      type: object
+      properties:
+        id: { type: integer }
+        username: { type: string }
+        role: { $ref: '#/components/schemas/Role' }
+        disabled: { type: boolean }
+        createdAt: { type: string, format: date-time }
+        updatedAt: { type: string, format: date-time }
+        lastLoginAt: { type: [string, 'null'], format: date-time }
+    Token:
+      type: object
+      properties:
+        id: { type: integer }
+        userId: { type: integer }
+        username: { type: string }
+        name: { type: string }
+        prefix: { type: string, description: First characters of the secret }
+        role: { $ref: '#/components/schemas/Role' }
+        createdAt: { type: string, format: date-time }
+        expiresAt: { type: [string, 'null'], format: date-time }
+        lastUsedAt: { type: [string, 'null'], format: date-time }
+        lastUsedIp: { type: string }
+        expired: { type: boolean }

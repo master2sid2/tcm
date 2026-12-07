@@ -163,7 +163,7 @@ button, input, select, textarea { font: inherit; color: inherit; }
   .sidebar { position: static; height: auto; }
   .nav { flex-direction: row; flex-wrap: wrap; }
   .nav-label { display: none; }
-  .grid.cols-2, .grid.cols-3, .grid.cols-4 { grid-template-columns: 1fr; }
+  .grid.cols-2, .grid.cols-3, .grid.cols-4 { grid-template-columns: minmax(0, 1fr); }
   .topbar, .content { padding-left: 16px; padding-right: 16px; }
 }
 
@@ -462,3 +462,21 @@ input[type="checkbox"] { accent-color: var(--signal); width: 15px; height: 15px;
 .skeleton { height: 14px; border-radius: 3px; background: linear-gradient(90deg, var(--panel-2), var(--panel-3), var(--panel-2)); background-size: 200% 100%; animation: shimmer 1.2s linear infinite; }
 @keyframes shimmer { to { background-position: -200% 0; } }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
+
+/* ---------- API page ---------- */
+.endpoints details { border-top: 1px solid var(--line); }
+.endpoints details:first-child { border-top: 0; }
+.endpoints summary { display: flex; align-items: center; gap: 10px; padding: 11px 18px; cursor: pointer; list-style: none; font-family: var(--font-display); text-transform: uppercase; letter-spacing: .1em; font-size: 12px; }
+.endpoints summary::-webkit-details-marker { display: none; }
+.endpoints summary::before { content: '›'; color: var(--text-faint); transition: transform .15s; font-size: 16px; line-height: 1; }
+.endpoints details[open] summary::before { transform: rotate(90deg); }
+.endpoints ul { list-style: none; margin: 0; padding: 0 18px 12px; display: grid; gap: 6px; }
+.endpoints li { display: grid; grid-template-columns: 64px minmax(0, auto) 1fr; gap: 10px; align-items: baseline; font-size: 12.5px; }
+.endpoints li .badge { justify-content: center; font-family: var(--font-mono); font-size: 10.5px; }
+.endpoints li code { font-family: var(--font-mono); white-space: nowrap; }
+.endpoints li .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (max-width: 720px) {
+  .panel-head { flex-wrap: wrap; }
+  .endpoints li { grid-template-columns: 64px 1fr; }
+  .endpoints li .muted { grid-column: 2; white-space: normal; }
+}

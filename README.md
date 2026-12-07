@@ -81,6 +81,8 @@ Internet ──▶│ Traefik (edge, TLS, ACME, CA)    │──HTTP/S──▶ 
   - Separate application and access logs, each written to `stdout`, `file`, `combined` or `none`.
   - Format is `text` or `json`.
   - `SIGHUP` reopens log files for logrotate.
+- **API for automation:** everything the UI does is available under `/api/v1` with personal API tokens,
+  name-addressed idempotent `PUT`s and an OpenAPI description, for scripts, Ansible, Terraform and agents.
 - **UI**: plain ES modules (Preact + htm, vendored), embedded with `go:embed`, no build step. i18n via JSON dictionaries.
 
 ## Download
@@ -154,6 +156,43 @@ docker run -d -p 8080:8080 -v tcm-data:/data -e TCM_PROVIDER_TOKEN=... tcm:lates
 
   The Traefik configuration itself is not stored: it is generated from this state on every pull by the LB.
   Settings → *System & state* shows the paths and the values that come from the environment.
+
+## API
+
+Everything the UI does goes through a JSON API under `/api/v1`, described by
+`/api/v1/openapi.json` (OpenAPI 3.1). The *API* page in the UI has the endpoint list and
+copy-paste examples for curl, Ansible and Terraform.
+
+- **Tokens.** Create one per tool on the *API* page and send it as `Authorization: Bearer tcm_…`.
+  A token acts as its owner, capped at the role chosen for it, and can expire. Only its SHA-256 is
+  stored. Tokens need no CSRF header, cannot create tokens or change passwords, and stop working
+  when the owner is disabled or deleted.
+- **Names instead of IDs.** Servers, manual routes, LB middlewares and users can be addressed by name:
+  `/servers/app-01`. Discovered routes are found with `GET /routes?server=app-01&name=whoami`.
+- **Idempotent writes.** `PUT /servers/app-01` creates the server if it does not exist (`201`) and
+  updates it otherwise (`200`). Absent fields keep their value, so partial bodies are fine.
+  `PATCH` is an alias of `PUT`.
+
+```sh
+export TCM=https://tcm.example.com/api/v1 TCM_TOKEN=tcm_...
+curl -X PUT -H "Authorization: Bearer $TCM_TOKEN" -d '{"apiUrl": "http://10.0.0.5:8080"}' $TCM/servers/app-01
+curl -X PUT -H "Authorization: Bearer $TCM_TOKEN" \
+  -d '{"rule": "Host(`nas.lan`)", "upstreams": ["http://10.0.0.9:5000"]}' $TCM/routes/nas
+```
+
+```yaml
+# Ansible: register every app server
+- ansible.builtin.uri:
+    url: "{{ tcm_url }}/api/v1/servers/{{ inventory_hostname }}"
+    method: PUT
+    headers: { Authorization: "Bearer {{ tcm_token }}" }
+    body_format: json
+    body: { apiUrl: "http://{{ ansible_host }}:8080" }
+    status_code: [200, 201]
+  delegate_to: localhost
+```
+
+The unversioned `/api/...` paths of 0.1 still work as aliases.
 
 ## Configuration
 

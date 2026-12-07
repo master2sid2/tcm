@@ -161,6 +161,19 @@ var migrations = []string{
 	`ALTER TABLE servers ADD COLUMN poll_interval INTEGER NOT NULL DEFAULT 0;
 	ALTER TABLE servers ADD COLUMN last_duration_ms INTEGER NOT NULL DEFAULT 0;`,
 	`ALTER TABLE servers ADD COLUMN instance_id TEXT NOT NULL DEFAULT '';`,
+	`CREATE TABLE api_tokens (
+		id           INTEGER PRIMARY KEY AUTOINCREMENT,
+		user_id      INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+		name         TEXT NOT NULL,
+		token_hash   TEXT NOT NULL UNIQUE,
+		prefix       TEXT NOT NULL,
+		role         TEXT NOT NULL,
+		created_at   TIMESTAMP NOT NULL,
+		expires_at   TIMESTAMP,
+		last_used_at TIMESTAMP,
+		last_used_ip TEXT NOT NULL DEFAULT ''
+	);
+	CREATE UNIQUE INDEX api_tokens_user_name_uq ON api_tokens(user_id, name COLLATE NOCASE);`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {

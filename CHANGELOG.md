@@ -3,6 +3,35 @@
 All notable changes to this project are documented here. Versions follow
 [semantic versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- **API for automation.** Personal API tokens (`Authorization: Bearer tcm_…`) with a role cap and
+  optional expiry, managed on the new *API* page. Tokens need no CSRF header and cannot manage
+  passwords or tokens. The token owner and token name appear in the access log.
+- Versioned API under `/api/v1` with an OpenAPI 3.1 description at `/api/v1/openapi.json`, plus
+  quick-start snippets (curl, Ansible, Terraform) and an endpoint reference in the UI.
+- Servers, manual routes, LB middlewares and users can be addressed by name as well as ID.
+  `PUT` on a name creates or updates the object, so automation is idempotent. `PATCH` is accepted
+  as an alias.
+- `GET /api/v1/routes` filters: `server`, `source`, `name`.
+- Manual routes can reference their server by name (`server`).
+
+### Changed
+
+- `PUT` requests merge the body onto the current object: absent fields keep their value (or the
+  default on create) instead of being reset. Present lists and maps replace the stored value.
+- `GET /api/v1/routes/{ref}` returns the route object with `plan` and `warnings` fields instead of
+  a `{route, plan, warnings}` wrapper.
+- Names of servers, manual routes, middlewares and users cannot be plain numbers (they would be
+  ambiguous with IDs).
+- The unversioned `/api/...` paths of 0.1 remain as aliases of `/api/v1/...`.
+
+### Fixed
+
+- Grids no longer overflow the viewport on narrow screens when they contain wide content.
+
 ## [v0.1.0] - 2026-11-25
 
 First release.

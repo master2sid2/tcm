@@ -14,7 +14,8 @@
     "config": "Generated config",
     "settings": "Settings",
     "users": "Users",
-    "account": "Account"
+    "account": "Account",
+    "api": "API"
   },
   "roles": {
     "admin": "Admin",
@@ -70,7 +71,8 @@
     "sync_failed": "Synchronisation failed.",
     "token_fixed": "The provider token is set by configuration (TCM_PROVIDER_TOKEN) and cannot be rotated here.",
     "internal": "Internal server error.",
-    "duplicate_server": "This Traefik instance is already added as server \"{name}\". Adding it again would duplicate all of its routes."
+    "duplicate_server": "This Traefik instance is already added as server \"{name}\". Adding it again would duplicate all of its routes.",
+    "session_required": "This action is only available in the browser, not with an API token."
   },
   "auth": {
     "eyebrow": "Secure access",
@@ -500,5 +502,39 @@
     "currentPassword": "Current password",
     "update": "Update password",
     "passwordChanged": "Password changed. Other sessions were signed out."
+  },
+  "api": {
+    "eyebrow": "Automation",
+    "intro": "Use the API from scripts, Ansible, Terraform or agents. Send a token as <code>Authorization: Bearer tcm_…</code> to <code>{base}</code>. A token acts as you, limited to its role; it needs no CSRF header and cannot manage passwords or tokens.",
+    "openapi": "OpenAPI spec",
+    "create": "Create token",
+    "createTitle": "New API token",
+    "createdTitle": "Token “{name}” created",
+    "tokens": "API tokens",
+    "mine": "Mine",
+    "allUsers": "All users",
+    "emptyTitle": "No API tokens yet",
+    "emptyText": "Create a token for each script or tool, so you can revoke one without touching the others.",
+    "name": "Name",
+    "nameHelp": "What uses this token, e.g. ansible or ci-deploy.",
+    "owner": "Owner",
+    "token": "Token",
+    "expires": "Expires",
+    "expiry": "Expiry",
+    "expired": "Expired",
+    "never": "Never",
+    "days": "{n} days",
+    "lastUsed": "Last used",
+    "created": "created {when}",
+    "roleHelp": "The token can do at most what this role allows, and never more than your own role.",
+    "revoke": "Revoke",
+    "revokeConfirm": "Revoke the token “{name}”? Tools using it will stop working immediately.",
+    "revoked": "Token revoked",
+    "secretOnce": "Copy the token now. It is stored only as a hash and will not be shown again.",
+    "secretUse": "Try it:",
+    "done": "Done",
+    "quickStart": "Quick start",
+    "quickStartHint": "Servers, manual routes, middlewares and users can be addressed by name. PUT on a name creates or updates the object; absent fields keep their value, so running the same call twice changes nothing.",
+    "endpoints": "Endpoints"
   }
 }

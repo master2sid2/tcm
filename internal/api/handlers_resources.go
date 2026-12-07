@@ -3,10 +3,12 @@ package api
 import (
 	"cmp"
 	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -83,16 +85,31 @@ func (s *Server) handleListServers(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleGetServer(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	sv, err := s.st.GetServer(r.Context(), id)
+	sv, _, err := s.serverByRef(r)
 	if err != nil {
 		s.storeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, viewServer(sv))
+	set, err := s.st.GetSettings(r.Context())
+	if err != nil {
+		s.storeErr(w, err)
+		return
+	}
+	v := viewServer(sv)
+	s.withSchedule(&v, set)
+	writeJSON(w, http.StatusOK, v)
+}
+
+// serverByRef loads the server named by the {ref} path value: an ID or a server name.
+// name is set when ref is not a number.
+func (s *Server) serverByRef(r *http.Request) (sv *store.Server, name string, err error) {
+	id, name := pathRef(r)
+	if id > 0 {
+		sv, err = s.st.GetServer(r.Context(), id)
+		return sv, "", err
+	}
+	sv, err = s.st.GetServerByName(r.Context(), name)
+	return sv, name, err
 }
 
 // serverReq is the editable part of a server. Empty password/token keep the stored value
@@ -118,12 +135,33 @@ type serverReq struct {
 	Notes          string   `json:"notes"`
 }
 
+// defaultServerReq holds the values of fields omitted when a server is created.
+func defaultServerReq() serverReq {
+	return serverReq{
+		AuthType: store.AuthNone, UpstreamMode: store.UpstreamAuto, UpstreamScheme: "http", AutoPublish: true,
+		Providers: []string{"docker"}, Exclude: []string{}, Enabled: true,
+	}
+}
+
+// serverReqOf returns the editable state of a stored server. Secrets stay empty, which keeps them.
+func serverReqOf(sv *store.Server) serverReq {
+	return serverReq{
+		Name: sv.Name, APIURL: sv.APIURL, AuthType: sv.AuthType, AuthUsername: sv.AuthUsername, APISkipVerify: sv.APISkipVerify,
+		UpstreamHost: sv.UpstreamHost, UpstreamMode: sv.UpstreamMode, UpstreamScheme: sv.UpstreamScheme, UpstreamPort: sv.UpstreamPort,
+		UpstreamVerify: sv.UpstreamVerify, AutoPublish: sv.AutoPublish, Providers: sv.Providers, Exclude: sv.Exclude,
+		Enabled: sv.Enabled, PollInterval: sv.PollInterval, Notes: sv.Notes,
+	}
+}
+
 func (req *serverReq) apply(sv *store.Server) map[string]string {
 	errs := map[string]string{}
 	sv.Name = strings.TrimSpace(req.Name)
 	sv.Slug = strings.ToLower(generator.Sanitize(sv.Name))
-	if sv.Name == "" || sv.Slug == "" {
+	switch {
+	case sv.Name == "" || sv.Slug == "":
 		errs["name"] = "required (letters or digits)"
+	case isNumber(sv.Name):
+		errs["name"] = "must not be a number"
 	}
 	sv.APIURL = strings.TrimRight(strings.TrimSpace(req.APIURL), "/")
 	if u, err := url.Parse(sv.APIURL); err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
@@ -195,11 +233,39 @@ func cleanList(in []string) []string {
 }
 
 func (s *Server) handleCreateServer(w http.ResponseWriter, r *http.Request) {
-	var req serverReq
+	req := defaultServerReq()
 	if !decode(w, r, &req) {
 		return
 	}
-	sv := &store.Server{}
+	s.saveServer(w, r, &store.Server{}, &req, true)
+}
+
+// handlePutServer updates a server by ID or name, or creates it when addressed by a name that
+// does not exist yet (idempotent upsert for automation). Absent fields keep their value.
+func (s *Server) handlePutServer(w http.ResponseWriter, r *http.Request) {
+	sv, name, err := s.serverByRef(r)
+	create := errors.Is(err, store.ErrNotFound) && name != ""
+	if err != nil && !create {
+		s.storeErr(w, err)
+		return
+	}
+	req := defaultServerReq()
+	if create {
+		sv, req.Name = &store.Server{}, name
+	} else {
+		req = serverReqOf(sv)
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if create && !strings.EqualFold(strings.TrimSpace(req.Name), name) {
+		validationErr(w, map[string]string{"name": "must match the name in the path"})
+		return
+	}
+	s.saveServer(w, r, sv, &req, create)
+}
+
+func (s *Server) saveServer(w http.ResponseWriter, r *http.Request, sv *store.Server, req *serverReq, create bool) {
 	if errs := req.apply(sv); len(errs) > 0 {
 		validationErr(w, errs)
 		return
@@ -207,47 +273,25 @@ func (s *Server) handleCreateServer(w http.ResponseWriter, r *http.Request) {
 	if s.rejectDuplicate(w, r, sv) {
 		return
 	}
-	if err := s.st.CreateServer(r.Context(), sv); err != nil {
-		s.storeErr(w, err)
-		return
+	var err error
+	if create {
+		err = s.st.CreateServer(r.Context(), sv)
+	} else {
+		err = s.st.UpdateServer(r.Context(), sv)
 	}
-	s.log.Info("server created", "server", sv.Name, "api", sv.APIURL, "by", userFrom(r.Context()).Username)
-	if sv.Enabled {
-		s.syncAsync(sv)
-	}
-	writeJSON(w, http.StatusCreated, viewServer(sv))
-}
-
-func (s *Server) handleUpdateServer(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	var req serverReq
-	if !decode(w, r, &req) {
-		return
-	}
-	sv, err := s.st.GetServer(r.Context(), id)
 	if err != nil {
 		s.storeErr(w, err)
 		return
 	}
-	if errs := req.apply(sv); len(errs) > 0 {
-		validationErr(w, errs)
-		return
+	status, verb := http.StatusOK, "server updated"
+	if create {
+		status, verb = http.StatusCreated, "server created"
 	}
-	if s.rejectDuplicate(w, r, sv) {
-		return
-	}
-	if err := s.st.UpdateServer(r.Context(), sv); err != nil {
-		s.storeErr(w, err)
-		return
-	}
-	s.log.Info("server updated", "server", sv.Name, "by", userFrom(r.Context()).Username)
+	s.log.Info(verb, "server", sv.Name, "api", sv.APIURL, "by", actor(r.Context()))
 	if sv.Enabled {
 		s.syncAsync(sv)
 	}
-	writeJSON(w, http.StatusOK, viewServer(sv))
+	writeJSON(w, status, viewServer(sv))
 }
 
 // rejectDuplicate refuses to store a server that is the same Traefik as an existing one.
@@ -280,24 +324,21 @@ func (s *Server) syncAsync(sv *store.Server) {
 }
 
 func (s *Server) handleDeleteServer(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	if err := s.st.DeleteServer(r.Context(), id); err != nil {
+	sv, _, err := s.serverByRef(r)
+	if err != nil {
 		s.storeErr(w, err)
 		return
 	}
-	s.log.Info("server deleted", "id", id, "by", userFrom(r.Context()).Username)
+	if err := s.st.DeleteServer(r.Context(), sv.ID); err != nil {
+		s.storeErr(w, err)
+		return
+	}
+	s.log.Info("server deleted", "server", sv.Name, "by", actor(r.Context()))
 	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleSyncServer(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	sv, err := s.st.GetServer(r.Context(), id)
+	sv, _, err := s.serverByRef(r)
 	if err != nil {
 		s.storeErr(w, err)
 		return
@@ -317,10 +358,10 @@ func (s *Server) handleSyncAll(w http.ResponseWriter, r *http.Request) {
 
 // handleTestServer checks connectivity without saving and previews what would be imported.
 func (s *Server) handleTestServer(w http.ResponseWriter, r *http.Request) {
-	var req struct {
+	req := struct {
 		serverReq
 		ID int64 `json:"id"`
-	}
+	}{serverReq: defaultServerReq()}
 	if !decode(w, r, &req) {
 		return
 	}
@@ -428,25 +469,67 @@ func (s *Server) publishedClaims(ctx context.Context, excludeServer int64) (clai
 
 // --- routes ------------------------------------------------------------------------------
 
+// handleListRoutes lists routes with their effective plans. Optional filters:
+// server (name or ID), source (discovered|manual) and name (manual route name, or the app
+// router name with or without the @provider suffix).
 func (s *Server) handleListRoutes(w http.ResponseWriter, r *http.Request) {
 	res, in, err := s.generate(r.Context())
 	if err != nil {
 		s.storeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
-		"routes":   nonNilSlice(in.Routes),
-		"plans":    res.Plans,
-		"warnings": res.Warnings,
-	})
+	q := r.URL.Query()
+	fServer, fSource, fName := q.Get("server"), q.Get("source"), q.Get("name")
+	var serverID int64 = -1
+	if fServer != "" {
+		serverID = 0 // matches nothing unless found
+		for _, sv := range in.Servers {
+			if strconv.FormatInt(sv.ID, 10) == fServer || strings.EqualFold(sv.Name, fServer) {
+				serverID = sv.ID
+			}
+		}
+	}
+	routes := []*store.Route{}
+	plans := map[int64]generator.RoutePlan{}
+	for _, rt := range in.Routes {
+		if serverID >= 0 && (rt.ServerID == nil || *rt.ServerID != serverID) {
+			continue
+		}
+		if fSource != "" && rt.Source != fSource {
+			continue
+		}
+		if fName != "" {
+			base, _, _ := strings.Cut(rt.SourceName, "@")
+			if rt.Name != fName && rt.SourceName != fName && base != fName {
+				continue
+			}
+		}
+		routes = append(routes, rt)
+		plans[rt.ID] = res.Plans[rt.ID]
+	}
+	warnings := []generator.Warning{}
+	for _, wr := range res.Warnings {
+		if _, ok := plans[wr.RouteID]; ok || (wr.RouteID == 0 && len(q) == 0) {
+			warnings = append(warnings, wr)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"routes": routes, "plans": plans, "warnings": warnings})
+}
+
+// routeByRef loads the route named by the {ref} path value: an ID (any route) or the name of
+// a manual route. name is set when ref is not a number.
+func (s *Server) routeByRef(r *http.Request) (rt *store.Route, name string, err error) {
+	id, name := pathRef(r)
+	if id > 0 {
+		rt, err = s.st.GetRoute(r.Context(), id)
+		return rt, "", err
+	}
+	rt, err = s.st.GetManualRouteByName(r.Context(), name)
+	return rt, name, err
 }
 
 func (s *Server) handleGetRoute(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	rt, err := s.st.GetRoute(r.Context(), id)
+	rt, _, err := s.routeByRef(r)
 	if err != nil {
 		s.storeErr(w, err)
 		return
@@ -458,15 +541,24 @@ func (s *Server) handleGetRoute(w http.ResponseWriter, r *http.Request) {
 	}
 	var warns []generator.Warning
 	for _, wr := range res.Warnings {
-		if wr.RouteID == id {
+		if wr.RouteID == rt.ID {
 			warns = append(warns, wr)
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"route": rt, "plan": res.Plans[id], "warnings": nonNilSlice(warns)})
+	writeJSON(w, http.StatusOK, routeDetail{Route: rt, Plan: res.Plans[rt.ID], Warnings: nonNilSlice(warns)})
+}
+
+// routeDetail is a route with its effective plan, so GET returns the same object shape as PUT.
+type routeDetail struct {
+	*store.Route
+	Plan     generator.RoutePlan `json:"plan"`
+	Warnings []generator.Warning `json:"warnings"`
 }
 
 type routeReq struct {
-	ServerID       *int64   `json:"serverId"`
+	ServerID *int64 `json:"serverId"`
+	// Server links a manual route to a server by name (alternative to serverId).
+	Server         string   `json:"server,omitempty"`
 	Name           string   `json:"name"`
 	Enabled        bool     `json:"enabled"`
 	Rule           string   `json:"rule"`
@@ -482,6 +574,24 @@ type routeReq struct {
 	Upstreams      []string `json:"upstreams"`
 	PassHostHeader *bool    `json:"passHostHeader"`
 	Notes          string   `json:"notes"`
+}
+
+// defaultRouteReq holds the values of fields omitted when a manual route is created.
+func defaultRouteReq() routeReq {
+	return routeReq{
+		Enabled: true, TLSMode: store.ModeAuto, CertMode: store.CertAuto, Redirect: store.ModeAuto, MwMode: store.MwReplace,
+		MwDisabled: []string{}, MwExtra: []string{}, Upstreams: []string{}, PassHostHeader: new(true),
+	}
+}
+
+// routeReqOf returns the editable state of a stored route.
+func routeReqOf(rt *store.Route) routeReq {
+	return routeReq{
+		ServerID: rt.ServerID, Name: rt.Name, Enabled: rt.Enabled, Rule: rt.Rule, RuleOverride: rt.RuleOverride,
+		Priority: rt.Priority, TLSMode: rt.TLSMode, CertMode: rt.CertMode, CertResolver: rt.CertResolver,
+		Redirect: rt.Redirect, MwMode: rt.MwMode, MwDisabled: rt.MwDisabled, MwExtra: rt.MwExtra,
+		Upstreams: rt.Upstreams, PassHostHeader: new(rt.PassHostHeader), Notes: rt.Notes,
+	}
 }
 
 var routeNameRe = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_-]{0,62}$`)
@@ -538,8 +648,11 @@ func (req *routeReq) apply(rt *store.Route) map[string]string {
 		rt.Priority = req.Priority
 		rt.RuleOverride = ""
 		rt.MwMode = store.MwReplace
-		if !routeNameRe.MatchString(rt.Name) {
+		switch {
+		case !routeNameRe.MatchString(rt.Name):
 			errs["name"] = "1-63 characters: letters, digits, - and _"
+		case isNumber(rt.Name):
+			errs["name"] = "must not be a number"
 		}
 		if rt.Rule == "" {
 			errs["rule"] = "required"
@@ -552,58 +665,80 @@ func (req *routeReq) apply(rt *store.Route) map[string]string {
 }
 
 func (s *Server) handleCreateRoute(w http.ResponseWriter, r *http.Request) {
-	var req routeReq
+	req := defaultRouteReq()
 	if !decode(w, r, &req) {
 		return
 	}
-	rt := &store.Route{Source: store.SourceManual}
+	s.saveRoute(w, r, &store.Route{Source: store.SourceManual}, &req, true)
+}
+
+// handlePutRoute updates a route by ID (discovered or manual) or manual route name, or
+// creates a manual route when addressed by a name that does not exist yet.
+func (s *Server) handlePutRoute(w http.ResponseWriter, r *http.Request) {
+	rt, name, err := s.routeByRef(r)
+	create := errors.Is(err, store.ErrNotFound) && name != ""
+	if err != nil && !create {
+		s.storeErr(w, err)
+		return
+	}
+	req := defaultRouteReq()
+	if create {
+		rt, req.Name = &store.Route{Source: store.SourceManual}, name
+	} else {
+		req = routeReqOf(rt)
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if create && req.Name != name {
+		validationErr(w, map[string]string{"name": "must match the name in the path"})
+		return
+	}
+	s.saveRoute(w, r, rt, &req, create)
+}
+
+func (s *Server) saveRoute(w http.ResponseWriter, r *http.Request, rt *store.Route, req *routeReq, create bool) {
+	ctx := r.Context()
+	if req.Server != "" {
+		sv, err := s.st.GetServerByName(ctx, req.Server)
+		if err != nil {
+			validationErr(w, map[string]string{"server": "unknown server"})
+			return
+		}
+		req.ServerID = &sv.ID
+	}
 	if errs := req.apply(rt); len(errs) > 0 {
 		validationErr(w, errs)
 		return
 	}
-	if rt.ServerID != nil {
-		if _, err := s.st.GetServer(r.Context(), *rt.ServerID); err != nil {
+	if rt.Source == store.SourceManual && rt.ServerID != nil {
+		if _, err := s.st.GetServer(ctx, *rt.ServerID); err != nil {
 			validationErr(w, map[string]string{"serverId": "unknown server"})
 			return
 		}
 	}
-	if err := s.st.CreateManualRoute(r.Context(), rt); err != nil {
-		s.storeErr(w, err)
-		return
+	var err error
+	if create {
+		err = s.st.CreateManualRoute(ctx, rt)
+	} else {
+		err = s.st.UpdateRoute(ctx, rt)
 	}
-	s.log.Info("manual route created", "name", rt.Name, "rule", rt.Rule, "by", userFrom(r.Context()).Username)
-	created, err := s.st.GetRoute(r.Context(), rt.ID)
 	if err != nil {
 		s.storeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, created)
-}
-
-func (s *Server) handleUpdateRoute(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	var req routeReq
-	if !decode(w, r, &req) {
-		return
-	}
-	rt, err := s.st.GetRoute(r.Context(), id)
+	saved, err := s.st.GetRoute(ctx, rt.ID)
 	if err != nil {
 		s.storeErr(w, err)
 		return
 	}
-	if errs := req.apply(rt); len(errs) > 0 {
-		validationErr(w, errs)
+	if create {
+		s.log.Info("manual route created", "name", rt.Name, "rule", rt.Rule, "by", actor(ctx))
+		writeJSON(w, http.StatusCreated, saved)
 		return
 	}
-	if err := s.st.UpdateRoute(r.Context(), rt); err != nil {
-		s.storeErr(w, err)
-		return
-	}
-	s.log.Info("route updated", "id", rt.ID, "source", rt.SourceName+rt.Name, "enabled", rt.Enabled, "by", userFrom(r.Context()).Username)
-	writeJSON(w, http.StatusOK, rt)
+	s.log.Info("route updated", "id", rt.ID, "route", cmp.Or(rt.Name, rt.SourceName), "enabled", rt.Enabled, "by", actor(ctx))
+	writeJSON(w, http.StatusOK, saved)
 }
 
 func (s *Server) handleBulkRoutes(w http.ResponseWriter, r *http.Request) {
@@ -618,7 +753,7 @@ func (s *Server) handleBulkRoutes(w http.ResponseWriter, r *http.Request) {
 		s.storeErr(w, err)
 		return
 	}
-	s.log.Info("routes toggled", "count", len(req.IDs), "enabled", req.Enabled, "by", userFrom(r.Context()).Username)
+	s.log.Info("routes toggled", "count", len(req.IDs), "enabled", req.Enabled, "by", actor(r.Context()))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -628,16 +763,12 @@ func (s *Server) handlePurgeMissing(w http.ResponseWriter, r *http.Request) {
 		s.storeErr(w, err)
 		return
 	}
-	s.log.Info("missing routes purged", "count", n, "by", userFrom(r.Context()).Username)
+	s.log.Info("missing routes purged", "count", n, "by", actor(r.Context()))
 	writeJSON(w, http.StatusOK, map[string]int64{"deleted": n})
 }
 
 func (s *Server) handleDeleteRoute(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	rt, err := s.st.GetRoute(r.Context(), id)
+	rt, _, err := s.routeByRef(r)
 	if err != nil {
 		s.storeErr(w, err)
 		return
@@ -646,11 +777,11 @@ func (s *Server) handleDeleteRoute(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "route_active", "discovered routes can only be deleted once they are missing; disable it instead")
 		return
 	}
-	if err := s.st.DeleteRoute(r.Context(), id); err != nil {
+	if err := s.st.DeleteRoute(r.Context(), rt.ID); err != nil {
 		s.storeErr(w, err)
 		return
 	}
-	s.log.Info("route deleted", "id", id, "by", userFrom(r.Context()).Username)
+	s.log.Info("route deleted", "id", rt.ID, "route", cmp.Or(rt.Name, rt.SourceName), "by", actor(r.Context()))
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -685,8 +816,11 @@ func (req *mwReq) apply(m *store.Middleware) map[string]string {
 	m.Type = strings.TrimSpace(req.Type)
 	m.Config = req.Config
 	m.Description = req.Description
-	if !mwNameRe.MatchString(m.Name) {
+	switch {
+	case !mwNameRe.MatchString(m.Name):
 		errs["name"] = "1-63 characters: letters, digits, - and _"
+	case isNumber(m.Name):
+		errs["name"] = "must not be a number"
 	}
 	if m.Type == "" {
 		errs["type"] = "required"
@@ -697,59 +831,98 @@ func (req *mwReq) apply(m *store.Middleware) map[string]string {
 	return errs
 }
 
-func (s *Server) handleCreateMiddleware(w http.ResponseWriter, r *http.Request) {
-	var req mwReq
-	if !decode(w, r, &req) {
-		return
+// middlewareByRef loads the LB middleware named by the {ref} path value: an ID or a name.
+func (s *Server) middlewareByRef(r *http.Request) (m *store.Middleware, name string, err error) {
+	id, name := pathRef(r)
+	if id > 0 {
+		m, err = s.st.GetMiddleware(r.Context(), id)
+		return m, "", err
 	}
-	m := &store.Middleware{}
-	if errs := req.apply(m); len(errs) > 0 {
-		validationErr(w, errs)
-		return
-	}
-	if err := s.st.CreateMiddleware(r.Context(), m); err != nil {
-		s.storeErr(w, err)
-		return
-	}
-	s.log.Info("middleware created", "name", m.Name, "type", m.Type, "by", userFrom(r.Context()).Username)
-	writeJSON(w, http.StatusCreated, m)
+	m, err = s.st.GetMiddlewareByName(r.Context(), name)
+	return m, name, err
 }
 
-func (s *Server) handleUpdateMiddleware(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	var req mwReq
-	if !decode(w, r, &req) {
-		return
-	}
-	m, err := s.st.GetMiddleware(r.Context(), id)
+func (s *Server) handleGetMiddleware(w http.ResponseWriter, r *http.Request) {
+	m, _, err := s.middlewareByRef(r)
 	if err != nil {
 		s.storeErr(w, err)
 		return
 	}
+	writeJSON(w, http.StatusOK, m)
+}
+
+func (s *Server) handleCreateMiddleware(w http.ResponseWriter, r *http.Request) {
+	req := mwReq{Config: map[string]any{}}
+	if !decode(w, r, &req) {
+		return
+	}
+	s.saveMiddleware(w, r, &store.Middleware{}, &req, true)
+}
+
+// handlePutMiddleware updates a middleware by ID or name, or creates it when addressed by a
+// name that does not exist yet.
+func (s *Server) handlePutMiddleware(w http.ResponseWriter, r *http.Request) {
+	m, name, err := s.middlewareByRef(r)
+	create := errors.Is(err, store.ErrNotFound) && name != ""
+	if err != nil && !create {
+		s.storeErr(w, err)
+		return
+	}
+	req := mwReq{Name: name, Config: map[string]any{}}
+	if create {
+		m = &store.Middleware{}
+	} else {
+		req = mwReq{Name: m.Name, Type: m.Type, Config: m.Config, Description: m.Description}
+	}
+	if !decode(w, r, &req) {
+		return
+	}
+	if create && req.Name != name {
+		validationErr(w, map[string]string{"name": "must match the name in the path"})
+		return
+	}
+	s.saveMiddleware(w, r, m, &req, create)
+}
+
+func (s *Server) saveMiddleware(w http.ResponseWriter, r *http.Request, m *store.Middleware, req *mwReq, create bool) {
 	if errs := req.apply(m); len(errs) > 0 {
 		validationErr(w, errs)
 		return
 	}
-	if err := s.st.UpdateMiddleware(r.Context(), m); err != nil {
+	var err error
+	if create {
+		err = s.st.CreateMiddleware(r.Context(), m)
+	} else {
+		err = s.st.UpdateMiddleware(r.Context(), m)
+	}
+	if err != nil {
 		s.storeErr(w, err)
 		return
 	}
-	s.log.Info("middleware updated", "name", m.Name, "by", userFrom(r.Context()).Username)
-	writeJSON(w, http.StatusOK, m)
+	saved, err := s.st.GetMiddleware(r.Context(), m.ID)
+	if err != nil {
+		s.storeErr(w, err)
+		return
+	}
+	if create {
+		s.log.Info("middleware created", "name", m.Name, "type", m.Type, "by", actor(r.Context()))
+		writeJSON(w, http.StatusCreated, saved)
+		return
+	}
+	s.log.Info("middleware updated", "name", m.Name, "by", actor(r.Context()))
+	writeJSON(w, http.StatusOK, saved)
 }
 
 func (s *Server) handleDeleteMiddleware(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	if err := s.st.DeleteMiddleware(r.Context(), id); err != nil {
+	m, _, err := s.middlewareByRef(r)
+	if err != nil {
 		s.storeErr(w, err)
 		return
 	}
-	s.log.Info("middleware deleted", "id", id, "by", userFrom(r.Context()).Username)
+	if err := s.st.DeleteMiddleware(r.Context(), m.ID); err != nil {
+		s.storeErr(w, err)
+		return
+	}
+	s.log.Info("middleware deleted", "name", m.Name, "by", actor(r.Context()))
 	w.WriteHeader(http.StatusNoContent)
 }

@@ -204,12 +204,39 @@ type userReq struct {
 	Disabled bool   `json:"disabled"`
 }
 
+// userByRef loads the user named by the {ref} path value: an ID or a username.
+func (s *Server) userByRef(r *http.Request) (u *store.User, name string, err error) {
+	id, name := pathRef(r)
+	if id > 0 {
+		u, err = s.st.GetUser(r.Context(), id)
+		return u, "", err
+	}
+	u, err = s.st.GetUserByName(r.Context(), name)
+	return u, name, err
+}
+
+func (s *Server) handleGetUser(w http.ResponseWriter, r *http.Request) {
+	u, _, err := s.userByRef(r)
+	if err != nil {
+		s.storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, u)
+}
+
 func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
-	var req userReq
+	req := userReq{Role: store.RoleViewer}
 	if !decode(w, r, &req) {
 		return
 	}
+	s.createUser(w, r, &req)
+}
+
+func (s *Server) createUser(w http.ResponseWriter, r *http.Request, req *userReq) {
 	errs := validateCredentials(req.Username, req.Password)
+	if isNumber(req.Username) {
+		errs["username"] = "must not be a number"
+	}
 	if !store.ValidRole(req.Role) {
 		errs["role"] = "unknown role"
 	}
@@ -227,22 +254,33 @@ func (s *Server) handleCreateUser(w http.ResponseWriter, r *http.Request) {
 		s.storeErr(w, err)
 		return
 	}
-	s.log.Info("user created", "username", u.Username, "role", u.Role, "by", userFrom(r.Context()).Username)
+	s.log.Info("user created", "username", u.Username, "role", u.Role, "by", actor(r.Context()))
 	writeJSON(w, http.StatusCreated, u)
 }
 
-func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
+// handlePutUser updates a user by ID or username, or creates the user when addressed by a
+// username that does not exist yet (a password is then required). The username itself cannot
+// be changed; an empty password keeps the current one.
+func (s *Server) handlePutUser(w http.ResponseWriter, r *http.Request) {
+	u, name, err := s.userByRef(r)
+	if errors.Is(err, store.ErrNotFound) && name != "" {
+		req := userReq{Username: name, Role: store.RoleViewer}
+		if !decode(w, r, &req) {
+			return
+		}
+		if !strings.EqualFold(req.Username, name) {
+			validationErr(w, map[string]string{"username": "must match the username in the path"})
+			return
+		}
+		s.createUser(w, r, &req)
 		return
 	}
-	var req userReq
-	if !decode(w, r, &req) {
-		return
-	}
-	u, err := s.st.GetUser(r.Context(), id)
 	if err != nil {
 		s.storeErr(w, err)
+		return
+	}
+	req := userReq{Username: u.Username, Role: u.Role, Disabled: u.Disabled}
+	if !decode(w, r, &req) {
 		return
 	}
 	if !store.ValidRole(req.Role) {
@@ -277,23 +315,18 @@ func (s *Server) handleUpdateUser(w http.ResponseWriter, r *http.Request) {
 	if req.Password != "" || req.Disabled {
 		_ = s.st.DeleteUserSessions(r.Context(), u.ID, "")
 	}
-	s.log.Info("user updated", "username", u.Username, "role", u.Role, "disabled", u.Disabled, "by", userFrom(r.Context()).Username)
+	s.log.Info("user updated", "username", u.Username, "role", u.Role, "disabled", u.Disabled, "by", actor(r.Context()))
 	writeJSON(w, http.StatusOK, u)
 }
 
 func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathID(w, r)
-	if !ok {
-		return
-	}
-	me := userFrom(r.Context())
-	if id == me.ID {
-		writeErr(w, http.StatusConflict, "self_delete", "you cannot delete your own account")
-		return
-	}
-	u, err := s.st.GetUser(r.Context(), id)
+	u, _, err := s.userByRef(r)
 	if err != nil {
 		s.storeErr(w, err)
+		return
+	}
+	if u.ID == userFrom(r.Context()).ID {
+		writeErr(w, http.StatusConflict, "self_delete", "you cannot delete your own account")
 		return
 	}
 	if u.Role == store.RoleAdmin && !u.Disabled {
@@ -307,11 +340,11 @@ func (s *Server) handleDeleteUser(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	if err := s.st.DeleteUser(r.Context(), id); err != nil {
+	if err := s.st.DeleteUser(r.Context(), u.ID); err != nil {
 		s.storeErr(w, err)
 		return
 	}
-	s.log.Info("user deleted", "username", u.Username, "by", me.Username)
+	s.log.Info("user deleted", "username", u.Username, "by", actor(r.Context()))
 	w.WriteHeader(http.StatusNoContent)
 }
 

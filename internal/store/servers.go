@@ -59,6 +59,11 @@ func (s *Store) GetServer(ctx context.Context, id int64) (*Server, error) {
 	return scanServer(s.db.QueryRowContext(ctx, `SELECT `+serverCols+` FROM servers WHERE id = ?`, id))
 }
 
+// GetServerByName returns a server by name (case-insensitive).
+func (s *Store) GetServerByName(ctx context.Context, name string) (*Server, error) {
+	return scanServer(s.db.QueryRowContext(ctx, `SELECT `+serverCols+` FROM servers WHERE name = ?`, name))
+}
+
 // CreateServer inserts a server.
 func (s *Store) CreateServer(ctx context.Context, sv *Server) error {
 	t := now()
