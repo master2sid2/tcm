@@ -10,7 +10,7 @@ import {
 const EMPTY = {
   name: '', apiUrl: 'http://', authType: 'none', authUsername: '', authPassword: '', authToken: '', apiSkipVerify: false,
   upstreamHost: '', upstreamMode: 'auto', upstreamScheme: 'http', upstreamPort: 80, upstreamVerify: false,
-  autoPublish: true, providers: ['docker'], exclude: [], enabled: true, pollInterval: 0, notes: '',
+  autoPublish: true, providers: ['docker'], exclude: [], enabled: true, pollInterval: 0, missingAction: '', notes: '',
 };
 
 function status(sv) {
@@ -26,6 +26,7 @@ export function ServersPage() {
   // Global polling default, shown as placeholder in the server form.
   const defaults = useAsync(() => Promise.all([api.get('/settings'), api.get('/system')]), []);
   const globalInterval = defaults.data ? defaults.data[0].settings.pollInterval || defaults.data[1].defaultPollInterval : 0;
+  const globalMissing = defaults.data?.[0].settings.missingAction;
   const [edit, setEdit] = useState(null);
   const [busy, setBusy] = useState({});
 
@@ -33,7 +34,7 @@ export function ServersPage() {
     setBusy({ ...busy, [sv.id]: true });
     try {
       const st = await api.post(`/servers/${sv.id}/sync`);
-      toast(t('servers.synced', { name: sv.name, a: st.added, u: st.updated, m: st.missing }));
+      toast(t(st.deleted ? 'servers.syncedDeleted' : 'servers.synced', { name: sv.name, a: st.added, u: st.updated, m: st.missing, d: st.deleted }));
     } catch (e) {
       toast(errorText(e), 'bad');
     } finally {
@@ -84,9 +85,11 @@ export function ServersPage() {
               <dt>${t('servers.upstream')}</dt><dd>${sv.upstreamMode === 'fixed' ? `${sv.upstreamScheme}://${sv.upstreamHost || hostOf(sv.apiUrl)}:${sv.upstreamPort}` : `${t('servers.autoBy')} → ${sv.upstreamHost || hostOf(sv.apiUrl)}`}</dd>
               <dt>${t('servers.entryPoints')}</dt><dd>${(sv.entryPoints || []).map((e) => `${e.name}${e.port ? ':' + e.port : ''}`).join(', ') || '—'}</dd>
               <dt>${t('servers.providers')}</dt><dd>${sv.providers.length ? sv.providers.join(', ') : t('servers.allProviders')}</dd>
-              <dt>${t('servers.polling')}</dt><dd>${sv.enabled
-                ? t('servers.pollingText', { every: fmtInterval(sv.effectiveInterval), next: relTime(sv.nextSyncAt), ms: sv.lastDurationMs })
-                : t('servers.pollingOff')}${sv.pollInterval ? '' : html` <span class="faint">(${t('servers.global')})</span>`}</dd>
+              <dt>${t('servers.polling')}</dt><dd class="parts">${sv.enabled
+                ? html`<span>${t('servers.pollEvery', { every: fmtInterval(sv.effectiveInterval) })}${sv.pollInterval ? '' : html` <span class="faint">(${t('servers.global')})</span>`}</span>
+                    <span>${t('servers.pollNext', { next: relTime(sv.nextSyncAt) })}</span>
+                    <span>${t('servers.pollTook', { ms: sv.lastDurationMs })}</span>`
+                : t('servers.pollingOff')}</dd>
               <dt>${t('servers.lastSync')}</dt><dd>${relTime(sv.lastSyncAt)}</dd>
             </dl>
             ${sv.lastError ? html`<div class="err-box">${sv.lastError}</div>` : null}
@@ -102,7 +105,7 @@ export function ServersPage() {
         })}
       </div>`}
     </div>
-    ${edit && html`<${ServerForm} initial=${edit} globalInterval=${globalInterval} onClose=${() => setEdit(null)} onSaved=${() => { setEdit(null); reload(true); refreshCounts(); setTimeout(() => reload(true), 2500); }} />`}`;
+    ${edit && html`<${ServerForm} initial=${edit} globalInterval=${globalInterval} globalMissing=${globalMissing} onClose=${() => setEdit(null)} onSaved=${() => { setEdit(null); reload(true); refreshCounts(); setTimeout(() => reload(true), 2500); }} />`}`;
 }
 
 function hostOf(u) {
@@ -113,7 +116,7 @@ function hostOf(u) {
   }
 }
 
-function ServerForm({ initial, globalInterval, onClose, onSaved }) {
+function ServerForm({ initial, globalInterval, globalMissing, onClose, onSaved }) {
   const [f, setF] = useState(initial);
   const [err, setErr] = useState(null);
   const [busy, setBusy] = useState(false);
@@ -205,6 +208,12 @@ function ServerForm({ initial, globalInterval, onClose, onSaved }) {
         <${Field} label=${t('servers.exclude')} help=${t('servers.excludeHelp')}>
           <${Tags} value=${f.exclude} onChange=${(v) => set('exclude', v)} placeholder="traefik-*" />
         <//>
+        <${Field} label=${t('servers.missingAction')} error=${fe.missingAction} help=${t('servers.missingActionHelp', { d: t('settings.missing_' + (globalMissing || 'keep')) })}>
+          <${Seg} value=${f.missingAction || ''} onChange=${(v) => set('missingAction', v)} options=${[
+            { value: '', label: t('servers.global') }, { value: 'keep', label: t('settings.missing_keep') },
+            { value: 'disable', label: t('settings.missing_disable') }, { value: 'delete', label: t('settings.missing_delete') }]} />
+        <//>
+        ${f.missingAction === 'delete' ? html`<${Callout} kind="warn"><p>${t('settings.missingDeleteWarn')}</p><//>` : null}
         <${Switch} checked=${f.enabled} onChange=${(v) => set('enabled', v)} label=${t('servers.enabled')} hint=${t('servers.enabledHint')} />
         <${Field} label=${t('servers.pollInterval')} error=${fe.pollInterval} help=${t('servers.pollIntervalHelp', { d: fmtInterval(globalInterval) })}>
           <input class="input mono" style="max-width:200px" type="number" min="0" max="86400" value=${f.pollInterval || ''}

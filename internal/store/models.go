@@ -75,7 +75,9 @@ type Server struct {
 	Exclude        []string `json:"exclude"`
 	Enabled        bool     `json:"enabled"`
 	// PollInterval in seconds; 0 uses the global interval.
-	PollInterval   int        `json:"pollInterval"`
+	PollInterval int `json:"pollInterval"`
+	// MissingAction overrides the global action for routes that vanish from this server ("" = global).
+	MissingAction  string     `json:"missingAction"`
 	Notes          string     `json:"notes"`
 	CreatedAt      time.Time  `json:"createdAt"`
 	UpdatedAt      time.Time  `json:"updatedAt"`
@@ -98,6 +100,18 @@ const (
 
 // ValidProtocol reports whether p is a known protocol.
 func ValidProtocol(p string) bool { return p == ProtoHTTP || p == ProtoTCP || p == ProtoUDP }
+
+// Actions applied to a discovered route that vanished from its app Traefik.
+const (
+	MissingKeep    = "keep"    // flag as missing (unpublished until it returns)
+	MissingDisable = "disable" // flag as missing and disable, so it returns unpublished
+	MissingDelete  = "delete"  // delete the route with its overrides
+)
+
+// ValidMissingAction reports whether a is a known missing-route action.
+func ValidMissingAction(a string) bool {
+	return a == MissingKeep || a == MissingDisable || a == MissingDelete
+}
 
 // Route sources.
 const (

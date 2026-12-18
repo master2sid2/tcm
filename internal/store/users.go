@@ -166,6 +166,12 @@ func (s *Store) GetKV(ctx context.Context, key string, dst any) (bool, error) {
 	return true, jsonUnmarshal(v, dst)
 }
 
+// DeleteKV removes a key (absent keys are not an error).
+func (s *Store) DeleteKV(ctx context.Context, key string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM kv WHERE key = ?`, key)
+	return err
+}
+
 // SetKV stores a JSON value.
 func (s *Store) SetKV(ctx context.Context, key string, v any) error {
 	_, err := s.db.ExecContext(ctx,

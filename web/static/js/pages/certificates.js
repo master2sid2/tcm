@@ -11,9 +11,37 @@ export function CertificatesPage() {
   const [ca, certs] = data || [];
 
   const remove = async (c) => {
-    if (!(await confirmDialog(t('certs.deleteConfirm', { d: c.domains })))) return;
-    await api.del('/certs/' + c.id);
-    toast(t('certs.deleted'));
+    const unused = c.routes.length === 0;
+    if (!(await confirmDialog(t(unused ? 'certs.deleteUnusedConfirm' : 'certs.deleteConfirm', { d: c.domains })))) return;
+    try {
+      await api.del('/certs/' + c.id);
+      toast(t(unused ? 'certs.deletedUnused' : 'certs.deleted'));
+    } catch (e) {
+      toast(errorText(e), 'bad');
+    }
+    reload(true);
+  };
+  const unusedCount = certs?.filter((c) => c.routes.length === 0).length || 0;
+  const purge = async () => {
+    if (!(await confirmDialog(t('certs.purgeConfirm', { n: unusedCount })))) return;
+    try {
+      const res = await api.post('/certs/purge-unused');
+      toast(t('certs.purged', { n: res.deleted }));
+    } catch (e) {
+      toast(errorText(e), 'bad');
+    }
+    reload(true);
+  };
+  const usage = ca?.usage;
+  const caBusy = usage && (usage.routes.length > 0 || usage.defaultCertMode);
+  const deleteCA = async () => {
+    if (!(await confirmDialog(t('certs.deleteCaConfirm', { n: certs.length }), { title: t('certs.deleteCa'), okLabel: t('common.delete') }))) return;
+    try {
+      await api.del('/ca');
+      toast(t('certs.caDeleted'));
+    } catch (e) {
+      toast(errorText(e), 'bad');
+    }
     reload(true);
   };
 
@@ -35,34 +63,64 @@ export function CertificatesPage() {
                   <dt>${t('certs.validFrom')}</dt><dd>${fmtDate(ca.notBefore)}</dd>
                   <dt>${t('certs.validUntil')}</dt><dd>${fmtDate(ca.notAfter)}</dd>
                   <dt>SHA-256</dt><dd style="font-size:11px">${ca.fingerprint.match(/.{2}/g).join(':')}</dd>
-                </dl>`
+                  <dt>${t('certs.usedBy')}</dt><dd><${CAUsage} usage=${usage} /></dd>
+                </dl>
+                ${can('admin') &&
+                html`<div class="row" style="margin-top:14px;justify-content:flex-end">
+                  ${caBusy ? html`<span class="faint" style="font-size:12px;flex:1">${t('certs.deleteCaBlocked')}</span>` : null}
+                  <${Button} size="sm" kind="danger" icon="trash" disabled=${caBusy} title=${caBusy ? t('certs.deleteCaBlocked') : ''} onClick=${deleteCA}>${t('certs.deleteCa')}<//>
+                </div>`}`
               : html`<${Empty} icon="shield" title=${t('certs.noCaTitle')} text=${t('certs.noCaText')} />`}
           <//>
           <${Panel} title=${t('certs.howTitle')}>
             <div class="stack" style="font-size:13px">
               <p style="margin:0">${t('certs.how1')}</p>
               <p style="margin:0">${t('certs.how2')}</p>
+              <p style="margin:0">${t('certs.how4')}</p>
               <p style="margin:0" class="muted">${t('certs.how3')}</p>
             </div>
           <//>
         </div>
-        <${Panel} title=${t('certs.issuedTitle')} bodyClass="">
+        <${Panel} title=${t('certs.issuedTitle')} bodyClass=""
+          actions=${can('editor') && unusedCount > 0 && html`<${Button} size="sm" kind="danger" icon="trash" onClick=${purge}>${t('certs.purge', { n: unusedCount })}<//>`}>
           ${certs.length === 0
             ? html`<${Empty} icon="lock" title=${t('certs.noCerts')} text=${t('certs.noCertsText')} />`
             : html`<div class="table-wrap"><table class="table"><thead><tr>
-                <th>${t('certs.domains')}</th><th>${t('certs.validUntil')}</th><th>${t('certs.status')}</th><th class="w-0"></th></tr></thead>
+                <th>${t('certs.domains')}</th><th>${t('certs.usedBy')}</th><th>${t('certs.validUntil')}</th><th>${t('certs.status')}</th><th class="w-0"></th></tr></thead>
                 <tbody>${certs.map((c) => {
                   const days = (new Date(c.notAfter) - Date.now()) / 86400000;
-                  return html`<tr key=${c.id}>
+                  const unused = c.routes.length === 0;
+                  return html`<tr key=${c.id} class=${unused ? 'dim' : ''}>
                     <td class="mono">${c.domains.split(',').join(', ')}</td>
+                    <td><${RouteLinks} routes=${c.routes} /></td>
                     <td>${fmtDate(c.notAfter)} <span class="faint">(${relTime(c.notAfter)})</span></td>
-                    <td><${Badge} kind=${days < 30 ? 'warn' : 'ok'}>${days < 30 ? t('certs.renewSoon') : t('certs.valid')}<//></td>
-                    <td>${can('editor') && html`<${Button} size="sm" kind="ghost" icon="refresh" title=${t('certs.reissue')} aria-label=${t('certs.reissue')} onClick=${() => remove(c)} />`}</td>
+                    <td>${unused
+                      ? html`<${Badge} kind="outline" title=${t('certs.unusedHint')}>${t('certs.unused')}<//>`
+                      : html`<${Badge} kind=${days < 30 ? 'warn' : 'ok'}>${days < 30 ? t('certs.renewSoon') : t('certs.valid')}<//>`}</td>
+                    <td>${can('editor') && (unused
+                      ? html`<${Button} size="sm" kind="ghost" icon="trash" title=${t('common.delete')} aria-label=${t('common.delete')} onClick=${() => remove(c)} />`
+                      : html`<${Button} size="sm" kind="ghost" icon="refresh" title=${t('certs.reissue')} aria-label=${t('certs.reissue')} onClick=${() => remove(c)} />`)}</td>
                   </tr>`;
                 })}</tbody></table></div>`}
         <//>`}
     </div>
     ${setup && html`<${CASetup} replacing=${ca?.configured} onClose=${() => setSetup(false)} onDone=${() => { setSetup(false); reload(true); }} />`}`;
+}
+
+// RouteLinks lists routes as links to their settings.
+function RouteLinks({ routes }) {
+  if (!routes?.length) return html`<span class="faint">—</span>`;
+  return html`<span class="chips">${routes.map((r) => html`<a class="chip-link mono" href=${'#/routes/' + r.id}>${r.name}</a>`)}</span>`;
+}
+
+// CAUsage tells what relies on the CA: routes and the default certificate mode.
+function CAUsage({ usage }) {
+  if (!usage) return '—';
+  if (!usage.routes.length && !usage.defaultCertMode) return html`<span class="faint">${t('certs.caUnused')}</span>`;
+  return html`<div class="stack" style="gap:4px">
+    ${usage.routes.length > 0 && html`<${RouteLinks} routes=${usage.routes} />`}
+    ${usage.defaultCertMode && html`<a href="#/settings">${t('certs.caDefaultMode')}</a>`}
+  </div>`;
 }
 
 function CASetup({ replacing, onClose, onDone }) {

@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -340,5 +341,110 @@ func TestClaimKey(t *testing.T) {
 		if got := claimKey(c.proto, c.rule); got != c.want {
 			t.Errorf("claimKey(%q, %q) = %q, want %q", c.proto, c.rule, got, c.want)
 		}
+	}
+}
+
+func (c *client) list(path string) []map[string]any {
+	c.t.Helper()
+	req, _ := http.NewRequestWithContext(c.t.Context(), http.MethodGet, c.base+path, nil)
+	req.Header.Set("Authorization", "Bearer "+c.token)
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		c.t.Fatal(err)
+	}
+	defer res.Body.Close()
+	var out []map[string]any
+	if err := json.NewDecoder(res.Body).Decode(&out); err != nil {
+		c.t.Fatalf("GET %s: %v", path, err)
+	}
+	return out
+}
+
+func TestCALifecycle(t *testing.T) {
+	ts, _, session := newTestServer(t)
+	api := &client{t: t, base: ts.URL, token: session.newToken(store.RoleAdmin)}
+
+	api.must(http.StatusNotFound, http.MethodDelete, "/api/v1/ca", nil)
+	api.must(http.StatusOK, http.MethodPost, "/api/v1/ca/generate", map[string]any{"commonName": "Test CA", "years": 1})
+	nas := map[string]any{"rule": "Host(`nas.lan`)", "upstreams": []string{"http://10.0.0.9:5000"}, "tlsMode": "on", "certMode": "ca"}
+	api.must(http.StatusCreated, http.MethodPut, "/api/v1/routes/nas", nas)
+
+	// The route serves a CA certificate, so the CA cannot go.
+	certList := api.list("/api/v1/certs")
+	if len(certList) != 1 || len(certList[0]["routes"].([]any)) != 1 {
+		t.Fatalf("certs = %v", certList)
+	}
+	if info := api.must(http.StatusOK, http.MethodGet, "/api/v1/ca", nil); len(info["usage"].(map[string]any)["routes"].([]any)) != 1 {
+		t.Fatalf("ca usage = %v", info)
+	}
+	if _, out := api.do(http.MethodDelete, "/api/v1/ca", nil); out["code"] != "ca_in_use" || !strings.Contains(out["error"].(string), "nas") {
+		t.Fatalf("delete in use: %v", out)
+	}
+	if out := api.must(http.StatusOK, http.MethodPost, "/api/v1/certs/purge-unused", nil); out["deleted"] != float64(0) {
+		t.Fatalf("purge kept nothing: %v", out)
+	}
+
+	// A disabled route still set to "ca" keeps the CA; another certificate mode frees it.
+	api.must(http.StatusOK, http.MethodPatch, "/api/v1/routes/nas", map[string]any{"enabled": false})
+	api.must(http.StatusConflict, http.MethodDelete, "/api/v1/ca", nil)
+	api.must(http.StatusOK, http.MethodPatch, "/api/v1/routes/nas", map[string]any{"certMode": "none"})
+	if c := api.list("/api/v1/certs"); len(c) != 1 || len(c[0]["routes"].([]any)) != 0 {
+		t.Fatalf("unused cert = %v", c)
+	}
+	if out := api.must(http.StatusOK, http.MethodPost, "/api/v1/certs/purge-unused", nil); out["deleted"] != float64(1) {
+		t.Fatalf("purge = %v", out)
+	}
+
+	// The default certificate mode counts as a use too.
+	api.must(http.StatusOK, http.MethodPatch, "/api/v1/settings", map[string]any{"defaultCertMode": "ca"})
+	api.must(http.StatusConflict, http.MethodDelete, "/api/v1/ca", nil)
+	api.must(http.StatusOK, http.MethodPatch, "/api/v1/settings", map[string]any{"defaultCertMode": "none"})
+	api.must(http.StatusNoContent, http.MethodDelete, "/api/v1/ca", nil)
+	if info := api.must(http.StatusOK, http.MethodGet, "/api/v1/ca", nil); info["configured"] != false {
+		t.Fatalf("ca after delete = %v", info)
+	}
+}
+
+func TestMissingAction(t *testing.T) {
+	ts, _, session := newTestServer(t)
+	var routers atomic.Value
+	routers.Store(`[{"name":"a@docker","provider":"docker","service":"a","rule":"Host(` + "`a.test`" + `)","status":"enabled"},` +
+		`{"name":"b@docker","provider":"docker","service":"b","rule":"Host(` + "`b.test`" + `)","status":"enabled"},` +
+		`{"name":"catchall@docker","provider":"docker","service":"t","rule":"HostRegexp(` + "`{host:.+}`" + `)","status":"enabled"}]`)
+	app := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/version":
+			_, _ = io.WriteString(w, `{"Version":"3.6.0","startDate":"2026-12-01T10:00:00Z"}`)
+		case "/api/http/routers":
+			_, _ = io.WriteString(w, routers.Load().(string))
+		default:
+			_, _ = io.WriteString(w, `[]`)
+		}
+	}))
+	t.Cleanup(app.Close)
+	api := &client{t: t, base: ts.URL, token: session.newToken(store.RoleAdmin)}
+
+	api.must(http.StatusCreated, http.MethodPut, "/api/v1/servers/app", map[string]any{"apiUrl": app.URL, "missingAction": "disable"})
+	api.must(http.StatusUnprocessableEntity, http.MethodPatch, "/api/v1/servers/app", map[string]any{"missingAction": "nope"})
+	api.must(http.StatusUnprocessableEntity, http.MethodPatch, "/api/v1/settings", map[string]any{"missingAction": "nope"})
+	api.must(http.StatusOK, http.MethodPost, "/api/v1/servers/app/sync", nil) // creation may have synced already
+	if rs := api.must(http.StatusOK, http.MethodGet, "/api/v1/routes", nil)["routes"].([]any); len(rs) != 2 {
+		t.Fatalf("catch-all imported: %v", rs)
+	}
+
+	// Server override "disable": b vanishes, is flagged missing and disabled.
+	routers.Store(`[{"name":"a@docker","provider":"docker","service":"a","rule":"Host(` + "`a.test`" + `)","status":"enabled"}]`)
+	api.must(http.StatusOK, http.MethodPost, "/api/v1/servers/app/sync", nil)
+	b := api.must(http.StatusOK, http.MethodGet, "/api/v1/routes?name=b", nil)["routes"].([]any)[0].(map[string]any)
+	if b["missing"] != true || b["enabled"] != false {
+		t.Fatalf("b = %v", b)
+	}
+
+	// Global "delete" applies once the server follows the global setting; already missing routes go too.
+	api.must(http.StatusOK, http.MethodPatch, "/api/v1/settings", map[string]any{"missingAction": "delete"})
+	api.must(http.StatusOK, http.MethodPatch, "/api/v1/servers/app", map[string]any{"missingAction": ""})
+	api.must(http.StatusOK, http.MethodPost, "/api/v1/servers/app/sync", nil) // saving the server may have synced already
+	if rs := api.must(http.StatusOK, http.MethodGet, "/api/v1/routes", nil)["routes"].([]any); len(rs) != 1 {
+		t.Fatalf("routes = %v", rs)
 	}
 }

@@ -36,6 +36,20 @@ type Settings struct {
 	PollInterval int `json:"pollInterval"`
 	// RouterPrefix is prepended to every generated router/service/middleware name.
 	RouterPrefix string `json:"routerPrefix"`
+	// MissingAction is applied to discovered routes that vanish from their app Traefik:
+	// MissingKeep, MissingDisable or MissingDelete. Servers may override it.
+	MissingAction string `json:"missingAction"`
+}
+
+// EffectiveMissingAction returns the server's missing-route action, else the global one.
+func (st Settings) EffectiveMissingAction(sv *Server) string {
+	if sv != nil && ValidMissingAction(sv.MissingAction) {
+		return sv.MissingAction
+	}
+	if ValidMissingAction(st.MissingAction) {
+		return st.MissingAction
+	}
+	return MissingKeep
 }
 
 // DefaultSettings returns the initial settings.
@@ -51,6 +65,7 @@ func DefaultSettings() Settings {
 		PlainRoutesTLS:    false,
 		CopyMiddlewares:   true,
 		GlobalMiddlewares: []string{},
+		MissingAction:     MissingKeep,
 	}
 }
 

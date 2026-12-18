@@ -3,6 +3,33 @@
 All notable changes to this project are documented here. Versions follow
 [semantic versioning](https://semver.org).
 
+## [Unreleased]
+
+### Added
+
+- **Vanished routes setting.** What happens to a discovered route whose router disappears from the app
+  Traefik: *keep* it flagged as missing (as before), *disable* it so it returns unpublished, or *delete*
+  it with its overrides. Global in the settings, with a per-server override (`missingAction`).
+- **Private CA deletion.** The CA can be deleted (with its certificates) once no route uses it and it is
+  not the default certificate mode; the UI and `GET /ca` list what still relies on it.
+- Issued certificates show the routes serving them. Unused ones can be deleted individually or with
+  *Delete unused* (`POST /certs/purge-unused`).
+- Route list pagination: 10, 25, 50 (default) or 100 per page, remembered in the browser.
+- Hosts of HTTP routes in the route list are links that open the site in a new tab; the rest of the row
+  still opens the route settings.
+- *Settings → Certificates* explains where resolvers come from, lists the detected ones with their ACME
+  challenge, e-mail and number of routes, warns about used but undeclared resolvers and shows an example
+  static configuration. The route search also matches the resolver name.
+
+### Fixed
+
+- HTTP catch-all routers of app servers (e.g. `http-catchall@docker` with ``HostRegexp(`{host:.+}`)``,
+  usually an app-wide HTTPS redirect) are no longer imported. Already imported ones become missing on the
+  next sync.
+- In the topology, an app server opens the route list filtered to that server, like *manual routes*
+  does, instead of the server list.
+- The polling line of a server card no longer breaks inside words.
+
 ## [v0.2.1] - 2026-12-08
 
 ### Added

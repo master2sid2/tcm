@@ -366,9 +366,17 @@ paths:
   /ca:
     get:
       tags: [certificates]
-      summary: Private CA information
+      summary: Private CA information with its usage (routes relying on it, default certificate mode)
       responses:
         '200': { description: OK, content: { application/json: { schema: { type: object } } } }
+    delete:
+      tags: [certificates]
+      summary: Delete the CA and every certificate it issued (admin)
+      description: Refused with 409 `ca_in_use` while a route uses certificate mode `ca` (or `auto` resolved to the CA) or the default certificate mode is `ca`.
+      responses:
+        '204': { description: Deleted }
+        '404': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
   /ca/cert.pem:
     get:
       tags: [certificates]
@@ -410,9 +418,15 @@ paths:
   /certs:
     get:
       tags: [certificates]
-      summary: Certificates issued from the CA
+      summary: Certificates issued from the CA, each with the routes serving it (empty = unused)
       responses:
         '200': { description: OK, content: { application/json: { schema: { type: array, items: { type: object } } } } }
+  /certs/purge-unused:
+    post:
+      tags: [certificates]
+      summary: Delete the certificates no route serves any more
+      responses:
+        '200': { description: 'OK: { "deleted": n }', content: { application/json: { schema: { type: object } } } }
   /certs/{id}:
     parameters: [{ name: id, in: path, required: true, schema: { type: integer } }]
     delete:
@@ -598,6 +612,7 @@ components:
         exclude: { type: array, items: { type: string }, description: Router name globs to skip }
         enabled: { type: boolean, default: true }
         pollInterval: { type: integer, description: Seconds; 0 = global default }
+        missingAction: { type: string, enum: ['', keep, disable, delete], description: 'Action for routes that vanish from this server; empty = global setting' }
         notes: { type: string }
     Server:
       allOf:
@@ -742,6 +757,7 @@ components:
         globalMiddlewares: { type: array, items: { type: string } }
         pollInterval: { type: integer, description: 'Seconds; 0 = startup default' }
         routerPrefix: { type: string }
+        missingAction: { type: string, enum: [keep, disable, delete], description: 'Discovered routes that vanish from the app: keep them flagged missing, also disable them, or delete them' }
     UserInput:
       type: object
       properties:

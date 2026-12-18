@@ -61,3 +61,37 @@ func TestIssueFromGeneratedCA(t *testing.T) {
 		t.Fatal("leaf certificate must be rejected as CA")
 	}
 }
+
+func TestDeleteCA(t *testing.T) {
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "t.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer st.Close()
+	m := NewManager(st)
+	if err := m.DeleteCA(t.Context()); !errors.Is(err, ErrNoCA) {
+		t.Fatalf("delete without CA: %v", err)
+	}
+	if err := m.Generate(t.Context(), "Test CA", 24*time.Hour*365); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := m.CertFor(t.Context(), []string{"a.lan"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := m.DeleteCA(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := m.Info(t.Context()); info.Configured {
+		t.Fatal("CA still configured")
+	}
+	if list, _ := m.List(t.Context()); len(list) != 0 {
+		t.Fatalf("certificates left: %d", len(list))
+	}
+	// A fresh manager (restart) must not find the CA either.
+	if info, _ := NewManager(st).Info(t.Context()); info.Configured {
+		t.Fatal("CA survived a reload")
+	}
+	if _, _, err := m.CertFor(t.Context(), []string{"a.lan"}); !errors.Is(err, ErrNoCA) {
+		t.Fatalf("issue after delete: %v", err)
+	}
+}

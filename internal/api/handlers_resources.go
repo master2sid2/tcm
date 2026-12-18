@@ -132,6 +132,7 @@ type serverReq struct {
 	Exclude        []string `json:"exclude"`
 	Enabled        bool     `json:"enabled"`
 	PollInterval   int      `json:"pollInterval"`
+	MissingAction  string   `json:"missingAction"`
 	Notes          string   `json:"notes"`
 }
 
@@ -149,7 +150,7 @@ func serverReqOf(sv *store.Server) serverReq {
 		Name: sv.Name, APIURL: sv.APIURL, AuthType: sv.AuthType, AuthUsername: sv.AuthUsername, APISkipVerify: sv.APISkipVerify,
 		UpstreamHost: sv.UpstreamHost, UpstreamMode: sv.UpstreamMode, UpstreamScheme: sv.UpstreamScheme, UpstreamPort: sv.UpstreamPort,
 		UpstreamVerify: sv.UpstreamVerify, AutoPublish: sv.AutoPublish, Providers: sv.Providers, Exclude: sv.Exclude,
-		Enabled: sv.Enabled, PollInterval: sv.PollInterval, Notes: sv.Notes,
+		Enabled: sv.Enabled, PollInterval: sv.PollInterval, MissingAction: sv.MissingAction, Notes: sv.Notes,
 	}
 }
 
@@ -216,6 +217,10 @@ func (req *serverReq) apply(sv *store.Server) map[string]string {
 	sv.PollInterval = req.PollInterval
 	if sv.PollInterval != 0 && (sv.PollInterval < 2 || sv.PollInterval > 86400) {
 		errs["pollInterval"] = "0 (global default) or 2-86400 seconds"
+	}
+	sv.MissingAction = strings.TrimSpace(req.MissingAction)
+	if sv.MissingAction != "" && !store.ValidMissingAction(sv.MissingAction) {
+		errs["missingAction"] = "empty (global default), keep, disable or delete"
 	}
 	sv.Notes = req.Notes
 	return errs
