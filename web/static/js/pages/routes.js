@@ -4,7 +4,7 @@ import { t, relTime } from '/js/i18n.js';
 import { PageHead, useApp, navigate } from '/js/ctx.js';
 import {
   Button, Field, Switch, Seg, Tags, Drawer, Badge, Empty, Callout, Icon, useAsync, Loading, ErrorBox,
-  toast, confirmDialog, errorText, fieldErrors,
+  toast, confirmDialog, errorText, fieldErrors, Pager, usePager,
 } from '/js/ui.js';
 
 function routeLabel(r) {
@@ -47,6 +47,13 @@ export function RoutesPage() {
   const [proto, setProto] = useState(q.get('protocol') || 'all');
   const [sel, setSel] = useState([]);
   const openId = route.parts[1];
+  // Links like #/routes?server=3 (topology, server cards) set the filter even when the page is already open.
+  const qs = q.toString();
+  useEffect(() => {
+    if (q.has('server') || q.has('source')) setServer(q.get('server') || (q.get('source') === 'manual' ? 'manual' : 'all'));
+    if (q.has('protocol')) setProto(q.get('protocol'));
+    if (q.has('q')) setSearch(q.get('q'));
+  }, [qs]);
 
   const [routesRes, servers, settings, mws] = data || [];
   const warnsBy = useMemo(() => {
@@ -68,11 +75,13 @@ export function RoutesPage() {
       if (status === 'unpublished' && plan?.published) return false;
       if (status === 'missing' && !r.missing) return false;
       if (status === 'warnings' && !warnsBy[r.id] && !plan?.duplicateOf) return false;
-      if (s && !`${r.rule} ${r.ruleOverride} ${r.sourceName} ${r.name} ${(plan?.upstreams || []).join(' ')}`.toLowerCase().includes(s)) return false;
+      if (s && !`${r.rule} ${r.ruleOverride} ${r.sourceName} ${r.name} ${(plan?.upstreams || []).join(' ')} ${plan?.certResolver || ''}`.toLowerCase().includes(s)) return false;
       return true;
     });
   }, [routesRes, search, server, status, proto, warnsBy]);
   const hasStreams = routesRes?.routes.some((r) => protoOf(r) !== 'http');
+  const pager = usePager('tcm.routes.pageSize', rows.length, [search, server, status, proto]);
+  const pageRows = pager.slice(rows);
 
   const toggle = async (r, enabled) => {
     try {
@@ -98,7 +107,7 @@ export function RoutesPage() {
     refreshCounts();
   };
   const missingCount = routesRes?.routes.filter((r) => r.missing).length || 0;
-  const allSelected = rows.length > 0 && rows.every((r) => sel.includes(r.id));
+  const allSelected = pageRows.length > 0 && pageRows.every((r) => sel.includes(r.id));
 
   return html`<${PageHead} eyebrow=${t('routes.eyebrow')} title=${t('nav.routes')}>
       ${can('editor') && missingCount > 0 && html`<${Button} kind="danger" icon="trash" onClick=${purge}>${t('routes.purge', { n: missingCount })}<//>`}
@@ -138,7 +147,10 @@ export function RoutesPage() {
             : html`<div class="table-wrap"><table class="table">
               <thead><tr>
                 ${can('editor') && html`<th class="w-0"><input type="checkbox" checked=${allSelected} aria-label=${t('routes.selectAll')}
-                  onChange=${(e) => setSel(e.currentTarget.checked ? rows.map((r) => r.id) : [])} /></th>`}
+                  onChange=${(e) => {
+                    const ids = pageRows.map((r) => r.id);
+                    setSel(e.currentTarget.checked ? [...new Set([...sel, ...ids])] : sel.filter((x) => !ids.includes(x)));
+                  }} /></th>`}
                 <th class="w-0">${t('routes.colOn')}</th>
                 <th>${t('routes.colRoute')}</th>
                 <th>${t('routes.colSource')}</th>
@@ -148,7 +160,7 @@ export function RoutesPage() {
                 <th class="w-0">${t('routes.colStatus')}</th>
               </tr></thead>
               <tbody>
-                ${rows.map((r) => {
+                ${pageRows.map((r) => {
                   const plan = routesRes.plans[r.id];
                   const st = statusOf(r, plan, warnsBy[r.id]);
                   const applied = (plan?.middlewares || []).filter((m) => m.status === 'applied').length;
@@ -157,7 +169,7 @@ export function RoutesPage() {
                       onChange=${(e) => setSel(e.currentTarget.checked ? [...sel, r.id] : sel.filter((x) => x !== r.id))} /></td>`}
                     <td onClick=${(e) => e.stopPropagation()}><${Switch} checked=${r.enabled} disabled=${!can('editor')} onChange=${(v) => toggle(r, v)} /></td>
                     <td><div class="hosts">
-                      <b>${protoOf(r) !== 'http' ? html`<span class="proto">${protoOf(r).toUpperCase()}</span>` : null}${routeTitle(r, plan)}</b>
+                      <b>${protoOf(r) !== 'http' ? html`<span class="proto">${protoOf(r).toUpperCase()}</span>` : null}<${RouteTitle} r=${r} plan=${plan} /></b>
                       <span>${routeLabel(r)}${r.ruleOverride ? ' · ' + t('routes.overridden') : ''}</span>
                     </div></td>
                     <td>${r.source === 'manual' ? html`<${Badge} kind="warn">${t('routes.manual')}<//>` : html`<span class="mono" style="font-size:12px">${serverName(r.serverId)}</span>`}</td>
@@ -168,12 +180,24 @@ export function RoutesPage() {
                   </tr>`;
                 })}
               </tbody>
-            </table></div>`}
+            </table></div>
+            <${Pager} pager=${pager} />`}
         </section>`}
     </div>
     ${data && openId &&
     html`<${RouteDrawer} key=${openId} id=${openId} data=${routesRes} servers=${servers} settings=${settings} mws=${mws}
       onClose=${() => navigate('routes')} onSaved=${() => { reload(true); refreshCounts(); }} />`}`;
+}
+
+// RouteTitle shows the hosts of an HTTP route as links that open the site in a new tab
+// (the rest of the table row opens the route settings).
+function RouteTitle({ r, plan }) {
+  if (protoOf(r) !== 'http' || !plan?.hosts?.length) return routeTitle(r, plan);
+  const scheme = plan.tls || plan.passthrough ? 'https' : 'http';
+  const rule = r.ruleOverride || r.rule || '';
+  const path = (rule.match(/PathPrefix\(\s*[`"]([^`"]+)[`"]\s*\)/) || [])[1] || '/';
+  return plan.hosts.map((h, i) => html`${i ? ', ' : ''}<a class="host-link" href=${`${scheme}://${h}${path}`} target="_blank" rel="noopener noreferrer"
+    title=${t('routes.openSite', { url: `${scheme}://${h}${path}` })} onClick=${(e) => e.stopPropagation()}>${h}</a>`);
 }
 
 // routeTitle is the main line of a route in the table: hosts, else the rule, else (UDP) the entry points.

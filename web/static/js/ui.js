@@ -38,6 +38,9 @@ const ICONS = {
   loader: '<path d="M21 12a9 9 0 1 1-6.22-8.56"/>',
   power: '<path d="M12 2v10"/><path d="M18.4 6.6a9 9 0 1 1-12.77.04"/>',
   redirect: '<path d="M4 12h12"/><path d="m12 6 6 6-6 6"/><path d="M20 4v16"/>',
+  external: '<path d="M15 3h6v6"/><path d="M10 14 21 3"/><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>',
+  chevL: '<path d="m15 18-6-6 6-6"/>',
+  chevR: '<path d="m9 18 6-6-6-6"/>',
   plug: '<path d="M12 22v-5M9 8V2M15 8V2M18 8v5a4 4 0 0 1-4 4h-4a4 4 0 0 1-4-4V8Z"/>',
 };
 
@@ -360,4 +363,45 @@ export function fmtInterval(sec) {
 
 export function initials(name = '') {
   return name.slice(0, 2).toUpperCase();
+}
+
+// ---------- pagination ----------
+const PAGE_SIZES = [10, 25, 50, 100];
+
+/** Page state for a list: page size is remembered in localStorage under key (10-100, default 50). */
+export function usePager(key, total, resetDeps = []) {
+  const read = () => {
+    const n = Number(localStorage.getItem(key));
+    return PAGE_SIZES.includes(n) ? n : 50;
+  };
+  const [size, setSizeState] = useState(read);
+  const [page, setPage] = useState(1);
+  const pages = Math.max(1, Math.ceil(total / size));
+  useEffect(() => setPage(1), resetDeps);
+  const current = Math.min(page, pages);
+  const setSize = (n) => {
+    localStorage.setItem(key, String(n));
+    setSizeState(n);
+    setPage(1);
+  };
+  return { page: current, pages, size, total, setPage, setSize, slice: (rows) => rows.slice((current - 1) * size, current * size) };
+}
+
+/** Pager renders the page navigation and the page size select of usePager. */
+export function Pager({ pager }) {
+  const { page, pages, size, total, setPage, setSize } = pager;
+  if (total === 0) return null;
+  const from = (page - 1) * size + 1;
+  const to = Math.min(total, page * size);
+  return html`<div class="pager">
+    <span class="faint">${t('common.pageRange', { from, to, total })}</span>
+    <span style="flex:1"></span>
+    <label class="pager-size"><span class="faint">${t('common.perPage')}</span>
+      <select class="select" value=${String(size)} onChange=${(e) => setSize(Number(e.currentTarget.value))}>
+        ${PAGE_SIZES.map((n) => html`<option value=${String(n)}>${n}</option>`)}
+      </select></label>
+    <${Button} size="sm" kind="ghost" icon="chevL" disabled=${page <= 1} aria-label=${t('common.prevPage')} title=${t('common.prevPage')} onClick=${() => setPage(page - 1)} />
+    <span class="mono pager-pos">${page} / ${pages}</span>
+    <${Button} size="sm" kind="ghost" icon="chevR" disabled=${page >= pages} aria-label=${t('common.nextPage')} title=${t('common.nextPage')} onClick=${() => setPage(page + 1)} />
+  </div>`;
 }

@@ -13,7 +13,7 @@ func jsonUnmarshal(s string, dst any) error { return json.Unmarshal([]byte(s), d
 const serverCols = `id, name, slug, api_url, auth_type, auth_username, auth_password, auth_token, api_skip_verify,
 	upstream_host, upstream_mode, upstream_scheme, upstream_port, upstream_verify, auto_publish, providers, exclude,
 	enabled, notes, created_at, updated_at, last_sync_at, last_ok_at, last_error, traefik_version, entrypoints,
-	poll_interval, last_duration_ms, instance_id`
+	poll_interval, last_duration_ms, instance_id, missing_action`
 
 func scanServer(row interface{ Scan(...any) error }) (*Server, error) {
 	var sv Server
@@ -22,7 +22,7 @@ func scanServer(row interface{ Scan(...any) error }) (*Server, error) {
 	err := row.Scan(&sv.ID, &sv.Name, &sv.Slug, &sv.APIURL, &sv.AuthType, &sv.AuthUsername, &sv.AuthPassword, &sv.AuthToken,
 		&sv.APISkipVerify, &sv.UpstreamHost, &sv.UpstreamMode, &sv.UpstreamScheme, &sv.UpstreamPort, &sv.UpstreamVerify,
 		&sv.AutoPublish, &providers, &exclude, &sv.Enabled, &sv.Notes, &sv.CreatedAt, &sv.UpdatedAt, &lastSync, &lastOK,
-		&sv.LastError, &sv.TraefikVersion, &eps, &sv.PollInterval, &sv.LastDurationMs, &sv.InstanceID)
+		&sv.LastError, &sv.TraefikVersion, &eps, &sv.PollInterval, &sv.LastDurationMs, &sv.InstanceID, &sv.MissingAction)
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			return nil, ErrNotFound
@@ -70,11 +70,11 @@ func (s *Store) CreateServer(ctx context.Context, sv *Server) error {
 	t := now()
 	res, err := s.db.ExecContext(ctx, `INSERT INTO servers (name, slug, api_url, auth_type, auth_username, auth_password,
 		auth_token, api_skip_verify, upstream_host, upstream_mode, upstream_scheme, upstream_port, upstream_verify,
-		auto_publish, providers, exclude, enabled, notes, created_at, updated_at, poll_interval)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		auto_publish, providers, exclude, enabled, notes, created_at, updated_at, poll_interval, missing_action)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		sv.Name, sv.Slug, sv.APIURL, sv.AuthType, sv.AuthUsername, sv.AuthPassword, sv.AuthToken, b2i(sv.APISkipVerify),
 		sv.UpstreamHost, sv.UpstreamMode, sv.UpstreamScheme, sv.UpstreamPort, b2i(sv.UpstreamVerify), b2i(sv.AutoPublish),
-		toJSON(nonNil(sv.Providers)), toJSON(nonNil(sv.Exclude)), b2i(sv.Enabled), sv.Notes, t, t, sv.PollInterval)
+		toJSON(nonNil(sv.Providers)), toJSON(nonNil(sv.Exclude)), b2i(sv.Enabled), sv.Notes, t, t, sv.PollInterval, sv.MissingAction)
 	if err != nil {
 		return wrapWriteErr(err)
 	}
@@ -88,10 +88,10 @@ func (s *Store) UpdateServer(ctx context.Context, sv *Server) error {
 	return affected(s.db.ExecContext(ctx, `UPDATE servers SET name = ?, slug = ?, api_url = ?, auth_type = ?,
 		auth_username = ?, auth_password = ?, auth_token = ?, api_skip_verify = ?, upstream_host = ?, upstream_mode = ?,
 		upstream_scheme = ?, upstream_port = ?, upstream_verify = ?, auto_publish = ?, providers = ?, exclude = ?,
-		enabled = ?, notes = ?, poll_interval = ?, updated_at = ? WHERE id = ?`,
+		enabled = ?, notes = ?, poll_interval = ?, missing_action = ?, updated_at = ? WHERE id = ?`,
 		sv.Name, sv.Slug, sv.APIURL, sv.AuthType, sv.AuthUsername, sv.AuthPassword, sv.AuthToken, b2i(sv.APISkipVerify),
 		sv.UpstreamHost, sv.UpstreamMode, sv.UpstreamScheme, sv.UpstreamPort, b2i(sv.UpstreamVerify), b2i(sv.AutoPublish),
-		toJSON(nonNil(sv.Providers)), toJSON(nonNil(sv.Exclude)), b2i(sv.Enabled), sv.Notes, sv.PollInterval, now(), sv.ID))
+		toJSON(nonNil(sv.Providers)), toJSON(nonNil(sv.Exclude)), b2i(sv.Enabled), sv.Notes, sv.PollInterval, sv.MissingAction, now(), sv.ID))
 }
 
 // DeleteServer removes a server with its discovered routes and middlewares.
@@ -113,6 +113,8 @@ type SyncResult struct {
 	EntryPoints []EntryPoint
 	Routes      []*Route // discovered routes (only app_* and rule fields are meaningful)
 	Middlewares []*DiscoveredMiddleware
+	// MissingAction is applied to routes absent from Routes (MissingKeep when empty).
+	MissingAction string
 }
 
 // SyncStats summarizes what ApplySync changed.
@@ -120,6 +122,8 @@ type SyncStats struct {
 	Added   int `json:"added"`
 	Updated int `json:"updated"`
 	Missing int `json:"missing"`
+	// Deleted counts vanished routes removed because of the "delete" missing action.
+	Deleted int `json:"deleted"`
 }
 
 // ApplySync stores a successful poll atomically: upserts discovered routes, flags vanished
@@ -192,12 +196,25 @@ func (s *Store) ApplySync(ctx context.Context, sv *Server, res *SyncResult) (Syn
 		if seen[k] {
 			continue
 		}
-		res, err := tx.ExecContext(ctx, `UPDATE routes SET missing = 1, updated_at = ? WHERE id = ? AND missing = 0`, t, id)
+		q := `UPDATE routes SET missing = 1, updated_at = ? WHERE id = ? AND missing = 0`
+		args := []any{t, id}
+		switch res.MissingAction {
+		case MissingDelete:
+			q, args = `DELETE FROM routes WHERE id = ?`, []any{id}
+		case MissingDisable:
+			// Disabled only when it vanishes: a missing route enabled again by hand stays enabled.
+			q = `UPDATE routes SET missing = 1, enabled = 0, updated_at = ? WHERE id = ? AND missing = 0`
+		}
+		r, err := tx.ExecContext(ctx, q, args...)
 		if err != nil {
 			return st, err
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
-			st.Missing++
+		if n, _ := r.RowsAffected(); n > 0 {
+			if res.MissingAction == MissingDelete {
+				st.Deleted++
+			} else {
+				st.Missing++
+			}
 		}
 	}
 

@@ -53,7 +53,11 @@
     "hide": "Hide",
     "toggleTheme": "Toggle theme",
     "fixErrors": "Please fix the highlighted fields",
-    "ok": "OK"
+    "ok": "OK",
+    "pageRange": "{from}–{to} of {total}",
+    "perPage": "Per page",
+    "prevPage": "Previous page",
+    "nextPage": "Next page"
   },
   "errors": {
     "unauthorized": "Your session has expired. Please sign in again.",
@@ -191,7 +195,6 @@
     "testFailed": "Connection failed",
     "testOk": "Traefik {v}: {n} of {total} routers will be imported, {m} middlewares",
     "polling": "Polling",
-    "pollingText": "every {every} · next {next} · took {ms} ms",
     "pollingOff": "off (server disabled)",
     "global": "global",
     "pollInterval": "Poll interval (seconds)",
@@ -214,7 +217,14 @@
     "duplicate": "duplicate",
     "duplicateOf": "identical rule already published by {with}",
     "sharedHost": "shared host",
-    "sharedHostNote": "Host also published by {with} with a different rule — published, but make sure the rules do not overlap."
+    "sharedHostNote": "Host also published by {with} with a different rule — published, but make sure the rules do not overlap.",
+    "pollEvery": "every {every}",
+    "pollNext": "next {next}",
+    "pollTook": "took {ms} ms",
+    "syncedDeleted": "{name}: +{a} new, {u} updated, {m} missing, {d} deleted",
+    "missingAction": "Vanished routes",
+    "missingActionHelp": "What to do when a router disappears from this app server. Global: follow the settings (now: {d}).",
+    "reason_catchall": "catch-all rule"
   },
   "routes": {
     "eyebrow": "Published entries",
@@ -348,7 +358,8 @@
     "addresses": "Upstream addresses",
     "addressesHelp": "host:port, e.g. 10.0.0.9:5432. Several addresses are load-balanced.",
     "upstreamAutoStreamHelp": "By default the LB forwards to the port of the app entry point on this server. Set addresses below only to bypass it.",
-    "extraMwTcpHelp": "TCP middlewares defined on the LB as name@provider (e.g. ip-allow@file)."
+    "extraMwTcpHelp": "TCP middlewares defined on the LB as name@provider (e.g. ip-allow@file).",
+    "openSite": "Open {url} in a new tab"
   },
   "mw": {
     "eyebrow": "Request pipeline",
@@ -421,7 +432,22 @@
     "caKeyHelp": "Unencrypted PKCS#8, SEC1 (EC) or PKCS#1 (RSA). Stored in the TCM database.",
     "generate": "Generate",
     "import": "Import",
-    "caReady": "CA is ready"
+    "caReady": "CA is ready",
+    "usedBy": "Used by",
+    "unused": "Unused",
+    "unusedHint": "No route serves these hosts any more. The certificate can be deleted.",
+    "deleteUnusedConfirm": "Delete the unused certificate for {d}?",
+    "deletedUnused": "Certificate deleted",
+    "purge": "Delete unused ({n})",
+    "purgeConfirm": "Delete {n} certificate(s) that no route uses?",
+    "purged": "{n} certificate(s) deleted",
+    "deleteCa": "Delete CA",
+    "deleteCaBlocked": "Switch the routes above to another certificate mode (and the default mode in the settings) to delete the CA.",
+    "deleteCaConfirm": "Delete the CA and its {n} issued certificate(s)? This cannot be undone: a new CA would need to be trusted on every device again.",
+    "caDeleted": "CA deleted",
+    "caUnused": "No route uses the CA",
+    "caDefaultMode": "Default certificate mode in the settings",
+    "how4": "A certificate no route serves any more (route deleted, host changed, another certificate mode) is marked unused and can be deleted. The CA itself can be deleted once no route and no setting rely on it."
   },
   "settings": {
     "eyebrow": "Generation rules",
@@ -488,7 +514,31 @@
     "dataDir": "Data directory",
     "appLog": "Application log",
     "accessLog": "Access log",
-    "session": "Sessions"
+    "session": "Sessions",
+    "missingAction": "Vanished routes",
+    "missingActionHelp": "What happens to a discovered route when its router disappears from the app server. App servers can override this.",
+    "missing_keep": "Keep",
+    "missing_disable": "Disable",
+    "missing_delete": "Delete",
+    "missingHint_keep": "The route stays in the list, flagged as missing and not published. When the router returns it is published again with your overrides.",
+    "missingHint_disable": "The route is flagged as missing and switched off. When the router returns it stays unpublished until you enable it.",
+    "missingHint_delete": "The route and its overrides (rule, TLS, middlewares, notes) are deleted on the next sync. If the router returns it is imported as a new route.",
+    "missingDeleteWarn": "Also applies when routers vanish because of a provider or exclusion change on the server, or an app Traefik that answers with an empty router list. Overrides cannot be restored.",
+    "resHowTitle": "Where resolvers come from",
+    "resHow1": "A certificate resolver (ACME, e.g. Let's Encrypt) is part of the LB Traefik static configuration (certificatesResolvers in traefik.yml) and needs a restart of the LB to change. TCM cannot create resolvers through the dynamic configuration; it only refers to them by name.",
+    "resHow2": "For a route that uses a resolver, TCM writes tls.certResolver into the generated router. The LB Traefik then requests the certificate for the route hosts, stores it (acme.json) and renews it on its own.",
+    "resHow3": "Mount the LB traefik.yml into TCM (TCM_TRAEFIK_STATIC_CONFIG) to detect resolvers automatically, or list their names below.",
+    "resName": "Resolver",
+    "resChallenge": "Challenge",
+    "resEmail": "ACME e-mail",
+    "resRoutes": "Routes",
+    "resHttp": "HTTP-01 on {ep}",
+    "resTls": "TLS-ALPN-01 (port 443)",
+    "resDns": "DNS-01 via {p}",
+    "resNoChallenge": "no challenge configured",
+    "resNotDetected": "added by hand, not found in the static config",
+    "resUndeclared": "Resolver \"{n}\" is used by {c} route(s) but is not declared: the LB Traefik will serve its default certificate for them.",
+    "resExample": "Example: declare resolvers on the LB"
   },
   "users": {
     "eyebrow": "Access control",

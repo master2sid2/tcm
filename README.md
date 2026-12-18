@@ -45,7 +45,10 @@ Internet ──▶│ Traefik (edge, TLS, ACME, CA)    │──HTTP/S──▶ 
 
 - **Discovery** of HTTP, TCP and UDP routers per server, with a provider allow-list and router-name exclusion globs. New routers are
   published automatically (per-server switch). Routers that vanish are flagged *missing* and unpublished, but their
-  overrides are kept. If an app server is unreachable, its last known state stays published.
+  overrides are kept; a setting (global, with a per-server override) can instead disable them or delete them right away.
+  If an app server is unreachable, its last known state stays published.
+  - HTTP catch-all routers (a ``HostRegexp(`{host:.+}`)`` without a literal `Host()`, or a bare ``PathPrefix(`/`)``,
+    typically an app-wide HTTP → HTTPS redirect) are not imported: on the LB they would capture every other route.
 - **Manual routes** for services outside Docker: rule builder (hosts + path prefix) or raw rule, one or more upstream URLs.
   TCP and UDP manual routes take `host:port` addresses and LB entry points.
 - **TCP/UDP routes and TLS passthrough:**
@@ -79,12 +82,15 @@ Internet ──▶│ Traefik (edge, TLS, ACME, CA)    │──HTTP/S──▶ 
     - `chain` members are rewritten recursively.
     - `basicAuth`/`digestAuth` get `removeHeader: false`, so the app Traefik can authenticate too.
 - **Resolvers:**
-  - Declared manually, or detected from the LB static config (`TCM_TRAEFIK_STATIC_CONFIG`, YAML or TOML).
+  - Declared manually, or detected from the LB static config (`TCM_TRAEFIK_STATIC_CONFIG`, YAML or TOML), with their
+    ACME challenge, e-mail and the number of routes using each. See [Certificate resolvers](#certificate-resolvers).
   - Supports a default resolver and an app→LB resolver name mapping.
 - **Private CA:**
   - Generate one or import your own.
   - Leaf certificates are issued on demand for the hosts in the route rule and renewed 30 days before expiry.
   - They are delivered inline through `tls.certificates`; no static config or files are needed.
+  - Each certificate shows the routes serving it. Unused ones (route deleted, host or certificate mode changed) can be
+    deleted one by one or together. The CA can be deleted once no route and not the default certificate mode use it.
 - **Multi-user:** `admin`, `editor` and `viewer` roles, bcrypt passwords and server-side sessions. Logins are rate-limited
   and state-changing requests are CSRF-protected. The first admin is created with a one-time setup token.
 - **Logging:**
@@ -247,6 +253,39 @@ The provider endpoint accepts the token as `X-TCM-Token`, `Authorization: Bearer
 | UDP router | UDP router on the matching LB entry point; one route per entry point |
 
 Disabled routes, missing routers, disabled servers and routes with errors are left out. The reason is shown in the UI.
+
+## Certificate resolvers
+
+A resolver is an ACME client (Let's Encrypt or another ACME CA) of the **LB Traefik**. It lives in the LB static
+configuration, so TCM cannot create or change it; it only refers to resolvers by name:
+
+1. Declare the resolver in the LB `traefik.yml` and restart the LB:
+
+   ```yaml
+   certificatesResolvers:
+     letsencrypt:
+       acme:
+         email: admin@example.com
+         storage: /letsencrypt/acme.json   # keep it on a volume
+         httpChallenge:
+           entryPoint: web                 # port 80 must reach the LB from the Internet
+     letsencrypt-dns:                      # DNS-01: wildcards, hosts not reachable from outside
+       acme:
+         email: admin@example.com
+         storage: /letsencrypt/acme-dns.json
+         dnsChallenge:
+           provider: cloudflare            # credentials in the LB environment, e.g. CF_DNS_API_TOKEN
+   ```
+
+2. Make TCM aware of it: mount the same file read-only and set `TCM_TRAEFIK_STATIC_CONFIG` (resolvers and entry points
+   are then detected), or type the names under *Settings → Certificates*.
+3. Choose who uses it: routes in certificate mode *auto* follow the app label `tls.certresolver` (through the mapping or
+   the default resolver), the global *default for routes without an app resolver* can be *resolver*, and any route can
+   pick a resolver explicitly.
+
+For those routes TCM writes `tls.certResolver` (and the app `tls.domains`) into the generated router. The LB Traefik
+then obtains the certificate for the route hosts, stores it in `acme.json` and renews it by itself. A resolver name
+that is used but not declared on the LB is flagged in the UI: Traefik would serve its default certificate instead.
 
 ## Notes
 

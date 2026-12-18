@@ -1,9 +1,11 @@
 package api
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
@@ -259,6 +261,19 @@ func (s *Server) handleGetSettings(w http.ResponseWriter, r *http.Request) {
 		"baseUrl":            s.cfg.BaseURL,
 		"providerTokenFixed": s.cfg.ProviderToken != "",
 	}
+	// How many published routes use each resolver, so unused or undeclared ones stand out.
+	res, _, err := s.generate(r.Context())
+	if err != nil {
+		s.storeErr(w, err)
+		return
+	}
+	usage := map[string]int{}
+	for _, p := range res.Plans {
+		if p.Published && p.CertSource == "resolver" {
+			usage[p.CertResolver]++
+		}
+	}
+	resp["resolverUsage"] = usage
 	if u := userFrom(r.Context()); u.Role == store.RoleAdmin {
 		tok, err := s.providerToken(r.Context())
 		if err != nil {
@@ -299,6 +314,10 @@ func (s *Server) handleSaveSettings(w http.ResponseWriter, r *http.Request) {
 	}
 	if set.PollInterval != 0 && (set.PollInterval < 2 || set.PollInterval > 86400) {
 		errs["pollInterval"] = "0 (use the startup default) or 2-86400 seconds"
+	}
+	set.MissingAction = cmp.Or(strings.TrimSpace(set.MissingAction), store.MissingKeep)
+	if !store.ValidMissingAction(set.MissingAction) {
+		errs["missingAction"] = "must be keep, disable or delete"
 	}
 	if set.RouterPrefix != "" && generator.Sanitize(set.RouterPrefix) != set.RouterPrefix {
 		errs["routerPrefix"] = "letters, digits, - and _ only"
@@ -359,13 +378,97 @@ func (s *Server) handleSystem(w http.ResponseWriter, r *http.Request) {
 
 // --- CA & certificates -----------------------------------------------------------------------
 
+// routeRef names a route in usage reports.
+type routeRef struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+}
+
+// caUsage tells what relies on the built-in CA.
+type caUsage struct {
+	// Routes issue (or would issue) certificates from the CA: certificate mode "ca", or "auto"
+	// resolved to the CA by the default certificate mode.
+	Routes []routeRef `json:"routes"`
+	// DefaultCertMode is true when the global default certificate mode is "ca".
+	DefaultCertMode bool `json:"defaultCertMode"`
+	// byDomains maps a certificate domain key to the routes serving it.
+	byDomains map[string][]routeRef
+}
+
+func (u *caUsage) inUse() bool { return len(u.Routes) > 0 || u.DefaultCertMode }
+
+// caUsage generates the configuration and collects the routes that use the CA. Routes set to
+// certificate mode "ca" count even when disabled: enabling them again needs the CA.
+func (s *Server) caUsage(ctx context.Context) (*caUsage, error) {
+	res, in, err := s.generate(ctx)
+	if err != nil {
+		return nil, err
+	}
+	u := &caUsage{Routes: []routeRef{}, DefaultCertMode: in.Settings.DefaultCertMode == store.CertCA, byDomains: map[string][]routeRef{}}
+	for _, rt := range in.Routes {
+		ref := routeRef{ID: rt.ID, Name: cmp.Or(rt.Name, rt.SourceName)}
+		plan, ok := res.Plans[rt.ID]
+		viaPlan := ok && plan.CertSource == "ca"
+		if viaPlan || rt.CertMode == store.CertCA {
+			u.Routes = append(u.Routes, ref)
+		}
+		if viaPlan && len(plan.Hosts) > 0 {
+			k := certs.DomainKey(plan.Hosts)
+			u.byDomains[k] = append(u.byDomains[k], ref)
+		}
+	}
+	return u, nil
+}
+
 func (s *Server) handleCAInfo(w http.ResponseWriter, r *http.Request) {
 	info, err := s.certs.Info(r.Context())
 	if err != nil {
 		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
 		return
 	}
-	writeJSON(w, http.StatusOK, info)
+	u, err := s.caUsage(r.Context())
+	if err != nil {
+		s.storeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, struct {
+		certs.CAInfo
+		Usage *caUsage `json:"usage"`
+	}{info, u})
+}
+
+// handleCADelete removes the CA and its certificates, refused while anything relies on the CA.
+func (s *Server) handleCADelete(w http.ResponseWriter, r *http.Request) {
+	u, err := s.caUsage(r.Context())
+	if err != nil {
+		s.storeErr(w, err)
+		return
+	}
+	if u.inUse() {
+		var why []string
+		if len(u.Routes) > 0 {
+			names := make([]string, 0, len(u.Routes))
+			for _, ref := range u.Routes {
+				names = append(names, ref.Name)
+			}
+			why = append(why, fmt.Sprintf("%d route(s) use it: %s", len(names), strings.Join(names, ", ")))
+		}
+		if u.DefaultCertMode {
+			why = append(why, "it is the default certificate mode in the settings")
+		}
+		writeErr(w, http.StatusConflict, "ca_in_use", "the CA is in use: "+strings.Join(why, "; "))
+		return
+	}
+	if err := s.certs.DeleteCA(r.Context()); err != nil {
+		if errors.Is(err, certs.ErrNoCA) {
+			writeErr(w, http.StatusNotFound, "no_ca", "no CA configured")
+			return
+		}
+		writeErr(w, http.StatusInternalServerError, "internal", err.Error())
+		return
+	}
+	s.log.Warn("CA deleted with its certificates", "by", actor(r.Context()))
+	w.WriteHeader(http.StatusNoContent)
 }
 
 func (s *Server) handleCACert(w http.ResponseWriter, r *http.Request) {
@@ -416,13 +519,60 @@ func (s *Server) handleCAImport(w http.ResponseWriter, r *http.Request) {
 	s.handleCAInfo(w, r)
 }
 
+// certItem is an issued certificate with the routes serving it (none: the certificate is unused).
+type certItem struct {
+	*store.Certificate
+	Routes []routeRef `json:"routes"`
+}
+
+// certItems lists the issued certificates with their usage.
+func (s *Server) certItems(ctx context.Context) ([]certItem, error) {
+	u, err := s.caUsage(ctx) // first: generation issues missing certificates
+	if err != nil {
+		return nil, err
+	}
+	list, err := s.certs.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]certItem, 0, len(list))
+	for _, c := range list {
+		out = append(out, certItem{Certificate: c, Routes: nonNilSlice(u.byDomains[c.Domains])})
+	}
+	return out, nil
+}
+
 func (s *Server) handleListCerts(w http.ResponseWriter, r *http.Request) {
-	list, err := s.certs.List(r.Context())
+	items, err := s.certItems(r.Context())
 	if err != nil {
 		s.storeErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, nonNilSlice(list))
+	writeJSON(w, http.StatusOK, items)
+}
+
+// handlePurgeUnusedCerts deletes the certificates no route serves any more.
+func (s *Server) handlePurgeUnusedCerts(w http.ResponseWriter, r *http.Request) {
+	items, err := s.certItems(r.Context())
+	if err != nil {
+		s.storeErr(w, err)
+		return
+	}
+	n := 0
+	for _, c := range items {
+		if len(c.Routes) > 0 {
+			continue
+		}
+		if err := s.certs.Delete(r.Context(), c.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+			s.storeErr(w, err)
+			return
+		}
+		n++
+	}
+	if n > 0 {
+		s.log.Info("unused certificates deleted", "count", n, "by", actor(r.Context()))
+	}
+	writeJSON(w, http.StatusOK, map[string]int{"deleted": n})
 }
 
 func (s *Server) handleDeleteCert(w http.ResponseWriter, r *http.Request) {

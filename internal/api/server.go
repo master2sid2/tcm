@@ -200,8 +200,10 @@ func (s *Server) Handler() http.Handler {
 	viewer("GET /ca/cert.pem", s.handleCACert)
 	admin("POST /ca/generate", s.handleCAGenerate)
 	admin("POST /ca/import", s.handleCAImport)
+	admin("DELETE /ca", s.handleCADelete)
 	viewer("GET /certs", s.handleListCerts)
 	editor("DELETE /certs/{id}", s.handleDeleteCert)
+	editor("POST /certs/purge-unused", s.handlePurgeUnusedCerts)
 
 	viewer("GET /config", s.handleConfigPreview)
 	viewer("GET /system", s.handleSystem)

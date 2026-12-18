@@ -88,11 +88,18 @@ function SettingsForm({ meta, mws, sys, reload }) {
             <input class="input mono" readonly value=${fmtInterval(sys.pollTimeout)} />
           <//>
         </div>
+        <${Field} label=${t('settings.missingAction')} help=${t('settings.missingActionHelp')} error=${fe.missingAction}>
+          <${Seg} value=${f.missingAction || 'keep'} disabled=${!admin} onChange=${(v) => set('missingAction', v)} options=${[
+            { value: 'keep', label: t('settings.missing_keep') }, { value: 'disable', label: t('settings.missing_disable') }, { value: 'delete', label: t('settings.missing_delete') }]} />
+        <//>
+        <p class="faint" style="margin:0;font-size:12.5px">${t('settings.missingHint_' + (f.missingAction || 'keep'))}</p>
+        ${f.missingAction === 'delete' ? html`<${Callout} kind="warn"><p>${t('settings.missingDeleteWarn')}</p><//>` : null}
       </div>
     <//>
 
     <${Panel} title=${t('settings.certificates')}>
       <div class="form">
+        <${ResolversInfo} meta=${meta} names=${allRes} />
         <${Field} label=${t('settings.resolvers')} help=${t('settings.resolversHelp')}>
           <${Tags} value=${f.resolvers} disabled=${!admin} onChange=${(v) => set('resolvers', v)} placeholder="letsencrypt" suggestions=${detectedRes} />
         <//>
@@ -145,6 +152,62 @@ function SettingsForm({ meta, mws, sys, reload }) {
     <//>
 
     <${SystemPanel} sys=${sys} />`;
+}
+
+const RESOLVER_EXAMPLE = `# LB Traefik static configuration (traefik.yml)
+certificatesResolvers:
+  letsencrypt:                    # the resolver name used by TCM
+    acme:
+      email: admin@example.com
+      storage: /letsencrypt/acme.json
+      httpChallenge:
+        entryPoint: web           # port 80 must reach the LB from the Internet
+  letsencrypt-dns:                # DNS-01: wildcards, hosts not reachable from outside
+    acme:
+      email: admin@example.com
+      storage: /letsencrypt/acme-dns.json
+      dnsChallenge:
+        provider: cloudflare      # API credentials go into the LB environment,
+                                  # e.g. CF_DNS_API_TOKEN`;
+
+// ResolversInfo explains where certificate resolvers come from and lists the known ones with their use.
+function ResolversInfo({ meta, names }) {
+  const details = Object.fromEntries((meta.static?.resolverInfo || []).map((r) => [r.name, r]));
+  const usage = meta.resolverUsage || {};
+  const challenge = (r) => {
+    if (!r) return html`<span class="faint">${t('settings.resNotDetected')}</span>`;
+    const parts = {
+      http: t('settings.resHttp', { ep: r.entryPoint || '?' }),
+      tls: t('settings.resTls'),
+      dns: t('settings.resDns', { p: r.dnsProvider || '?' }),
+    };
+    return html`${parts[r.challenge] || html`<span class="faint">${t('settings.resNoChallenge')}</span>`}
+      ${r.caServer && /staging/i.test(r.caServer) ? html` <${Badge} kind="warn">staging<//>` : null}`;
+  };
+  return html`<div class="stack" style="gap:10px">
+    <${Callout} kind="info" title=${t('settings.resHowTitle')}>
+      <p>${t('settings.resHow1')}</p>
+      <p style="margin-top:6px">${t('settings.resHow2')}</p>
+      <p style="margin-top:6px">${t('settings.resHow3')}</p>
+    <//>
+    ${names.length > 0 &&
+    html`<div class="table-wrap"><table class="table">
+      <thead><tr><th>${t('settings.resName')}</th><th>${t('settings.resChallenge')}</th><th>${t('settings.resEmail')}</th><th class="w-0">${t('settings.resRoutes')}</th></tr></thead>
+      <tbody>${names.map((n) => {
+        const r = details[n];
+        return html`<tr key=${n}>
+          <td class="mono">${n}</td>
+          <td>${challenge(r)}</td>
+          <td class="mono" style="font-size:12px">${r?.email || '—'}</td>
+          <td class="mono">${usage[n] ? html`<a href=${'#/routes?q=' + encodeURIComponent(n)}>${usage[n]}</a>` : html`<span class="faint">0</span>`}</td>
+        </tr>`;
+      })}</tbody>
+    </table></div>`}
+    ${Object.keys(usage).filter((n) => !names.includes(n)).map((n) => html`<${Callout} kind="warn"><p>${t('settings.resUndeclared', { n, c: usage[n] })}</p><//>`)}
+    <details class="disclosure"><summary>${t('settings.resExample')}</summary>
+      <${CodeBlock} lang="yaml" text=${RESOLVER_EXAMPLE} />
+    </details>
+  </div>`;
 }
 
 function ProviderPanel({ meta, admin, reload }) {

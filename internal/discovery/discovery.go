@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/url"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -164,14 +165,19 @@ func (p *Poller) Sync(ctx context.Context, sv *store.Server) (store.SyncStats, e
 	}
 	res := Convert(sv, snap)
 	res.DurationMs = int(time.Since(start).Milliseconds())
+	set, err := p.st.GetSettings(ctx)
+	if err != nil {
+		return store.SyncStats{}, err
+	}
+	res.MissingAction = set.EffectiveMissingAction(sv)
 	stats, err := p.st.ApplySync(ctx, sv, res)
 	if err != nil {
 		_ = p.st.SetServerError(ctx, sv.ID, "store: "+err.Error(), res.DurationMs)
 		return stats, err
 	}
-	if stats.Added+stats.Updated+stats.Missing > 0 {
+	if stats.Added+stats.Updated+stats.Missing+stats.Deleted > 0 {
 		p.log.Info("server synced", "server", sv.Name, "routers", len(res.Routes), "added", stats.Added,
-			"updated", stats.Updated, "missing", stats.Missing, "duration_ms", res.DurationMs)
+			"updated", stats.Updated, "missing", stats.Missing, "deleted", stats.Deleted, "duration_ms", res.DurationMs)
 	} else {
 		p.log.Debug("server synced", "server", sv.Name, "routers", len(res.Routes), "duration_ms", res.DurationMs)
 	}
@@ -312,6 +318,7 @@ const (
 	ReasonInternal = "internal" // Traefik internal router or service (api, dashboard, noop redirects)
 	ReasonProvider = "provider" // provider not in the server's allow-list
 	ReasonExcluded = "excluded" // name matches an exclusion pattern
+	ReasonCatchAll = "catchall" // HTTP router matching any host (e.g. an app-wide HTTP -> HTTPS redirect)
 )
 
 // Included reports whether an app router should be imported for this server.
@@ -327,6 +334,9 @@ func Check(sv *store.Server, r *traefik.Router) (ok bool, reason, detail string)
 	}
 	if len(sv.Providers) > 0 && !slices.Contains(sv.Providers, r.Provider) {
 		return false, ReasonProvider, r.Provider
+	}
+	if cmp.Or(r.Protocol, store.ProtoHTTP) == store.ProtoHTTP && IsCatchAll(r.Rule) {
+		return false, ReasonCatchAll, r.Rule
 	}
 	short, _, _ := strings.Cut(r.Name, "@")
 	for _, pat := range sv.Exclude {
@@ -350,4 +360,53 @@ func qualify(name, provider string) string {
 		return name
 	}
 	return name + "@" + provider
+}
+
+var (
+	literalHost   = regexp.MustCompile(`\bHost\s*\(`)
+	hostRegexp    = regexp.MustCompile(`\bHostRegexp\s*\(\s*(?:` + "`([^`]*)`" + `|"([^"]*)")`)
+	v2Placeholder = regexp.MustCompile(`^\{[A-Za-z0-9_-]+:(.*)\}$`)
+	rootPrefix    = regexp.MustCompile("^PathPrefix\\(\\s*(?:`/`|\"/\")\\s*\\)$")
+	// catchAllProbe holds unrelated host names: a host regexp matching all of them matches any host.
+	catchAllProbe = []string{"example.com", "a.b.c.example.org", "localhost", "x-1.test"}
+)
+
+// IsCatchAll reports whether an HTTP rule matches requests for any host: a rule without a
+// literal Host() whose HostRegexp() matchers accept any name (e.g. HostRegexp(`{host:.+}`)),
+// or a bare PathPrefix(`/`). On the LB such a router would capture traffic of every other route,
+// so it is not imported; app-wide redirects like this are the LB's own job.
+func IsCatchAll(rule string) bool {
+	rule = strings.TrimSpace(rule)
+	if rootPrefix.MatchString(rule) {
+		return true
+	}
+	if literalHost.MatchString(rule) {
+		return false
+	}
+	ms := hostRegexp.FindAllStringSubmatch(rule, -1)
+	if len(ms) == 0 {
+		return false
+	}
+	for _, m := range ms {
+		if !matchesAnyHost(cmp.Or(m[1], m[2])) {
+			return false
+		}
+	}
+	return true
+}
+
+func matchesAnyHost(expr string) bool {
+	if m := v2Placeholder.FindStringSubmatch(expr); m != nil {
+		expr = m[1] // Traefik v2 syntax: {name:regexp}
+	}
+	re, err := regexp.Compile("^(?:" + strings.TrimSuffix(strings.TrimPrefix(expr, "^"), "$") + ")$")
+	if err != nil {
+		return false
+	}
+	for _, h := range catchAllProbe {
+		if !re.MatchString(h) {
+			return false
+		}
+	}
+	return true
 }

@@ -55,6 +55,8 @@ func TestCheckReasonsAndInterval(t *testing.T) {
 		{traefik.Router{Name: "x@file", Provider: "file", Service: "x"}, ReasonProvider},
 		{traefik.Router{Name: "db-internal@docker", Provider: "docker", Service: "db"}, ReasonExcluded},
 		{traefik.Router{Name: "web@docker", Provider: "docker", Service: "web"}, ""},
+		{traefik.Router{Name: "http-catchall@docker", Provider: "docker", Service: "traefik", Rule: "HostRegexp(`{host:.+}`)"}, ReasonCatchAll},
+		{traefik.Router{Name: "tcp-all@docker", Provider: "docker", Service: "db", Protocol: "tcp", Rule: "HostSNI(`*`)"}, ""},
 	}
 	for _, c := range cases {
 		if _, reason, _ := Check(sv, &c.r); reason != c.reason {
@@ -85,5 +87,26 @@ func TestEndpointsAndInstanceID(t *testing.T) {
 	v := traefik.Version{Version: "3.8.0", StartDate: "2026-11-24T21:41:42.045114945Z"}
 	if v.InstanceID() != "3.8.0@2026-11-24T21:41:42.045114945Z" || (traefik.Version{Version: "2.0"}).InstanceID() != "" {
 		t.Fatal("instance id")
+	}
+}
+
+func TestIsCatchAll(t *testing.T) {
+	cases := map[string]bool{
+		"HostRegexp(`{host:.+}`)":                          true,
+		"HostRegexp(`{any:.*}`)":                           true,
+		"HostRegexp(`^.+$`)":                               true,
+		"HostRegexp(`.+`) && PathPrefix(`/`)":              true,
+		"PathPrefix(`/`)":                                  true,
+		"HostRegexp(`{sub:[a-z]+}.example.com`)":           false,
+		"HostRegexp(`^.+\\.example\\.com$`)":               false,
+		"Host(`a.example.com`) || HostRegexp(`{host:.+}`)": false,
+		"Host(`a.example.com`)":                            false,
+		"PathPrefix(`/api`)":                               false,
+		"HostRegexp(`[`)":                                  false,
+	}
+	for rule, want := range cases {
+		if got := IsCatchAll(rule); got != want {
+			t.Errorf("IsCatchAll(%s) = %v, want %v", rule, got, want)
+		}
 	}
 }

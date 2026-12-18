@@ -53,7 +53,8 @@ function Topology({ data }) {
         <circle class="led" cx=${srvX + 16} cy=${y} r="4" fill=${led(n)} />
         <text x=${srvX + 30} y=${y - 3}>${n.name}</text>
         <text class="sub" x=${srvX + 30} y=${y + 13}>${n.kind === 'manual' ? t('overview.directUpstreams') : n.lastError ? t('overview.unreachable') : (n.version ? 'traefik ' + n.version : '') + ' · ' + t('overview.publishedOf', { a: n.published, b: n.routes })}</text></g>`;
-      return n.kind === 'server' ? html`<a href="#/servers">${body}</a>` : html`<a href="#/routes?source=manual">${body}</a>`;
+      // Both kinds of node open the route list filtered to that source.
+      return html`<a href=${n.kind === 'server' ? `#/routes?server=${n.id}` : '#/routes?source=manual'}>${body}</a>`;
     })}
   </svg>`;
 }

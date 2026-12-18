@@ -209,6 +209,28 @@ func (m *Manager) replaceCA(ctx context.Context, certPEM, keyPEM string, importe
 	return nil
 }
 
+// DeleteCA removes the CA together with every certificate it issued.
+// Callers check first that no route relies on the CA.
+func (m *Manager) DeleteCA(ctx context.Context) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.load(ctx); err != nil {
+		return err
+	}
+	if m.caCert == nil {
+		return ErrNoCA
+	}
+	if err := m.st.DeleteAllCertificates(ctx); err != nil {
+		return err
+	}
+	if err := m.st.DeleteKV(ctx, keyCA); err != nil {
+		return err
+	}
+	clear(m.cache)
+	m.caCert, m.caKey, m.caPEM, m.info = nil, nil, "", CAInfo{}
+	return nil
+}
+
 // List returns all issued certificates.
 func (m *Manager) List(ctx context.Context) ([]*store.Certificate, error) {
 	return m.st.ListCertificates(ctx)

@@ -191,6 +191,8 @@ var migrations = []string{
 		SELECT server_id, 'http', name, type, config FROM discovered_middlewares;
 	DROP TABLE discovered_middlewares;
 	ALTER TABLE discovered_middlewares_v2 RENAME TO discovered_middlewares;`,
+	// Per-server action for routes that vanish from the app Traefik ('' = the global setting).
+	`ALTER TABLE servers ADD COLUMN missing_action TEXT NOT NULL DEFAULT '';`,
 }
 
 func (s *Store) migrate(ctx context.Context) error {
